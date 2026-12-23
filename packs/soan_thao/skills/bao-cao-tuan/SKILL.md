@@ -12,4 +12,6 @@ description: Soạn báo cáo tuần hoặc báo cáo tiến độ gửi khách 
 6. Báo cáo gửi khách thì bỏ chuyện nội bộ, chi phí, nhận xét về người. Không chắc thì hỏi.
 7. Có mẫu thì dùng mẫu làm template, tạo bằng document_create vào ngăn đang làm. Bảng số liệu dài thì để file Excel kèm theo.
 8. Đọc lại file: mỗi con số có nguồn, tổng khớp, tên và ngày đúng, không còn chữ của kỳ trước.
-9. Báo đường dẫn, điểm chờ xác nhận. Ghi work_update. Người dùng nói chốt mới chuyển sang ngăn kết quả. Không tự gửi.
+9. Báo đường dẫn, điểm chờ xác nhận. Chỉ chuyển sang ngăn kết quả khi người dùng chốt. Không tự gửi.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

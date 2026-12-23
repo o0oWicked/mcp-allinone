@@ -57,6 +57,10 @@ p { margin: 0.25rem 0; }
 
 .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-block: 0.75rem; }
 .head { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: baseline; justify-content: space-between; }
+.health { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; font-size: 0.9rem; }
+.health-apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: 0.65rem; margin-block: 0.65rem; }
+.health-apps .tag { margin-inline-start: 0.4rem; }
+.health .meta, .health .alert { margin: 0; }
 
 .rows { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .rows > li { padding: 0.7rem 0.9rem; }

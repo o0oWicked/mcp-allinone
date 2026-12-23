@@ -1,11 +1,11 @@
 /**
  * Changes one thing from one sentence: done, cancelled, moved, reopened, filed, or taken back.
  * The client AI has already picked the target and the action; nothing here parses language.
- * The readback states only what was stored. The event keeps ids, dates and statuses of what was
- * altered, which is all an undo needs; it never holds text.
+ * The readback states only what was stored. The event keeps the previous values needed to undo the change.
  */
 import { indexText, logEvent, mutate, newId } from "../core/db.ts";
 import { AioError } from "../core/errors.ts";
+import { unchecked } from "../core/jobs.ts";
 import { canSee, maxLabel } from "../core/label.ts";
 import { projectById, projectResolve } from "../core/project.ts";
 import { fold, maskSecrets } from "../core/text.ts";
@@ -167,7 +167,7 @@ function changeWork(ctx: Ctx, input: ChangeInput, work: Work, raw: string): Chan
   }
 
   const rows = unmet.map((c) => passCriterion(ctx, c, `Anh báo xong: ${raw}`));
-  rows.push(setWork(ctx, work, { status: action, closed_at: iso(ctx.now()) }));
+  rows.push(setWork(ctx, work, { status: action, closed_at: iso(ctx.now()), next_step: null, waiting_for: null }));
   const all = openReminders(ctx, "work_id", work.id);
   const mine = all.filter((r) => visible(ctx, "reminder", r.id));
   for (const r of mine) rows.push(set(ctx, "reminder", r.id, { status: "huy" }));
@@ -175,6 +175,8 @@ function changeWork(ctx: Ctx, input: ChangeInput, work: Work, raw: string): Chan
   reindex(ctx, work.id);
 
   const said = [action === "xong" ? `Đã đóng việc ${name} là xong, theo lời anh.` : `Đã hủy việc ${name}.`];
+  const left = action === "xong" ? unchecked(ctx, work.id) : [];
+  if (left.length) said.push(`Chưa kiểm đạt sau lần sửa cuối: ${left.join(", ")}.`);
   if (unmet.length) said.push(`${unmet.length} tiêu chí ghi là đạt dựa trên câu anh nói, chưa kiểm độc lập.`);
   if (mine.length) said.push(`Đã bỏ lời nhắc ${sayReminders(ctx, mine)}. Nếu app điện thoại đã đặt chuông thì cần tắt trong app.`);
   if (all.length > mine.length) said.push(`Còn ${all.length - mine.length} lời nhắc kênh này không được xem, vẫn giữ nguyên.`);

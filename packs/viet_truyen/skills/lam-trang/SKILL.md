@@ -13,4 +13,6 @@ MucMay là dự án ví dụ có công cụ riêng tên comic. AIO không kèm c
 5. Ảnh: dùng nguyên văn câu lệnh đã dựng và ảnh tham chiếu kèm theo. Xem ảnh thật trước khi chọn: đúng nhân vật, đủ tay, không có chữ lạ, nối được với khung trước.
 6. Chữ thoại: đọc to thử, tiếng Việt đủ dấu, đúng thứ tự đọc, không che mặt.
 7. Duyệt nhân vật, phân cảnh và chương là của người dùng. Chuẩn bị bản xem và lệnh để họ tự chạy, không chạy thay.
-8. Ghi work_update: đang ở trang, khung nào, còn chờ gì. Người dùng chốt thì ghi work_decide.
+8. Ghi rõ đang ở trang, khung nào. Người dùng chốt thì ghi work_decide.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

@@ -50,10 +50,10 @@ test("handoff preserves order, attribution, applicable scopes and the latest unc
   workDecide(ctx, { work_id: different, body: "Loại D" });
   const result = contextGet(ctx, { work_id });
   assert.equal(result.omitted_count, 0);
-  assert.match(result.text.split("\n")[2]!, /^> Xung đột.*Giấy xám.*↔.*Giấy trắng.*Dễ đọc/);
-  const sections = ["Hồ sơ in", "In bản duyệt", "Xung đột", "Giấy xám", "Giấy trắng", "Dễ đọc", "Trạng thái",
-    "An", "Ra bản thử", "thứ Tư, 30/12", "thứ Năm, 24/12", "Thử bản nhỏ", "Không mất dấu", "Đã gửi in",
-    "Chưa rõ giá", "Cùng việc", "Khi in", "Cùng dự án", "Cùng gói", "Cá nhân", "Kiểm trước khi giao"];
+  assert.match(result.text.split("\n")[3]!, /^> Xung đột.*Giấy xám.*↔.*Giấy trắng.*Dễ đọc/);
+  const sections = ["Trạng thái", "revision 3", "Hồ sơ in", "Đã gửi in", "Chưa rõ giá", "Ra bản thử", "thứ Năm, 24/12",
+    "Xung đột", "Giấy xám", "Giấy trắng", "Dễ đọc", "criterion_id=", "Không mất dấu", "Thử bản nhỏ", "In bản duyệt",
+    "An", "thứ Tư, 30/12", "Cùng việc", "Khi in", "Cùng dự án", "Cùng gói", "Cá nhân", "Kiểm trước khi giao"];
   let offset = 0;
   for (const part of sections) {
     const pos = result.text.indexOf(part, offset);
@@ -61,7 +61,7 @@ test("handoff preserves order, attribution, applicable scopes and the latest unc
     offset = pos + part.length;
   }
   assert.match(result.text, /\[anh,.*Giấy trắng/);
-  assert.match(result.text, /\[AI, chưa xác nhận.*Thử bản nhỏ/);
+  assert.match(result.text, /\[AI, chưa đối chiếu.*Thử bản nhỏ/);
   assert.match(result.text, /ứng viên, chưa áp dụng/);
   assert.doesNotMatch(result.text, /Mốc cũ|Loại/);
   for (const [section, expected] of [["tom_tat", "In bản duyệt"], ["quyet_dinh", "Giấy xám"], ["tieu_chi", "Không mất dấu"],
@@ -157,4 +157,27 @@ test("project label increases protect existing work and inherited memories", () 
   assert.equal(memorySearch(phone, {}).items.length, 0);
   assert.throws(() => contextGet(phone, { work_id }), { code: "FORBIDDEN" });
   assert.throws(() => memoryRecord(phone, input), { code: "FORBIDDEN" });
+});
+
+test("latest progress and next step precede a crowded decision history, even with a long checkpoint", t => {
+  const ctx = makeCtx();
+  t.after(() => ctx.db.close());
+  const work_id = workOpen(ctx, { ...basic, next_step: "So bản in", criteria: ["Màu"] }).work.id;
+  for (let i = 0; i < 28; i++) workDecide(ctx, { work_id, body: "Chọn giấy " + i + " dày".repeat(18) });
+  for (let i = 1; i <= 4; i++) workUpdate(ctx, { work_id, expected_revision: i, checkpoint: { body: "Giai đoạn " + i + " thử".repeat(50) } });
+  const { text } = contextGet(ctx, { work_id });
+  assert.match(text, /revision 5.*\n.*10h.*Giai đoạn 4.*\n.*So bản in.*\n.*criterion_id=tc_/);
+  assert.match(text, /Quyết định AI ghi, chưa đối chiếu với lời người dùng/);
+  assert.doesNotMatch(text, /Quyết định có hiệu lực/);
+  const page = { work_id, section: "moc" as const };
+  let all = "", offset = 0;
+  for (;;) {
+    const part = contextGet(ctx, { ...page, offset, budget: 127 });
+    all += part.text;
+    if (!part.next) break;
+    assert.ok(part.next_offset! > offset);
+    offset = part.next_offset!;
+  }
+  assert.equal(all, contextGet(ctx, page).text);
+  assert.match(all, /Giai đoạn 4.*\n.*Giai đoạn 3.*\n.*Giai đoạn 2.*\n.*Giai đoạn 1/);
 });

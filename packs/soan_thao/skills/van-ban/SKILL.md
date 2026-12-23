@@ -11,4 +11,6 @@ description: Soạn hoặc sửa công văn, tờ trình, thông báo, đề ngh
 5. Sửa văn bản có sẵn thì giữ nguyên phần không được yêu cầu đổi, và liệt kê chỗ đã đổi.
 6. Tạo bằng document_create vào ngăn đang làm. Điền vào mẫu có sẵn chỗ trống thì dùng word_mau. Bản sau tăng số _v.
 7. Đọc lại: chính tả tên riêng, ngày, số tiền bằng số và bằng chữ, phụ lục, nơi nhận. Không tự điền số văn bản, không tự ký.
-8. Báo đường dẫn và phần chờ xác nhận. Ghi work_update. Người dùng nói chốt mới chuyển sang ngăn kết quả.
+8. Báo đường dẫn và phần chờ xác nhận. Người dùng chốt mới chuyển sang ngăn kết quả.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

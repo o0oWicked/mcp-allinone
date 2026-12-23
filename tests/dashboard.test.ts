@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { memoryRecord } from "../src/core/memory.ts";
+import { logCall } from "../src/core/calls.ts";
 import { openDb } from "../src/core/db.ts";
 import { recordPrompt } from "../src/core/prompts.ts";
 import type { Ctx } from "../src/core/types.ts";
@@ -264,11 +265,25 @@ test("log: events are filtered by app, and kept prompts can be deleted", async (
 });
 
 test("backups are made, checked and listed; Markdown is exported", async () => {
-  assert.deepEqual((await get("/api/backups")).backups, []);
+  const auto = (await get("/api/backups")).backups;
+  assert.equal(auto.length, 1);
+  assert.equal(auto[0].ok, true);
+  const initial = await get("/api/today");
+  assert.ok(initial.lastBackup && !initial.backupLate);
+  assert.equal(initial.calls.length, 4);
+  assert.ok(initial.calls.every((row: { last: number }) => !row.last));
+  const old = new Date(Date.now() - 25 * 3600_000);
+  utimesSync(join(home, "data", "backups", auto[0].name), old, old);
+  logCall(join(home, "data", "aio.db"), { client: "gemini", via: "http", tool: "http", ms: 1,
+    ok: false, code: "HTTP_400_JSON", bytes_in: 1, bytes_out: 0 });
+  const today = await get("/api/today");
+  assert.equal(today.backupLate, true);
+  assert.equal(today.calls.find((c: { client: string }) => c.client === "gemini").errors, 1);
   const made = await post("/api/backups");
   assert.equal(made.ok, true, made.why);
   const list = await get("/api/backups");
-  assert.equal(list.backups.length, 1);
+  assert.equal(list.backups.length, 2);
+  assert.equal((await get("/api/today")).backupLate, false);
   assert.equal(list.backups[0].ok, true);
   const out = await post("/api/export");
   assert.ok(out.written > 0);

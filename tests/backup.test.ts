@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { backup, checkBackup, pruneBackups } from "../src/core/backup.ts";
+import { backup, checkBackup, lastGoodBackup, pruneBackups } from "../src/core/backup.ts";
+import { ROUTES } from "../src/dashboard/api.ts";
 import { openDb, sha256 } from "../src/core/db.ts";
 import { T0 } from "./helpers.ts";
 
@@ -27,6 +29,22 @@ const connect = (path: string) => {
 const addProject = (db: DatabaseSync, id: string) =>
   db.prepare("INSERT INTO project(id,name,name_fold,label,created_at,updated_at) VALUES(?,?,?,'noi_bo','t','t')").run(id, id, id);
 const ids = (db: DatabaseSync) => (db.prepare("SELECT id FROM project ORDER BY id").all() as { id: string }[]).map((r) => r.id);
+
+test("W21 5: CLI and dashboard save through linked backup directories", () => {
+  const home = temp(), data = temp(), copies = temp();
+  symlinkSync(data, join(home, "data"), "junction");
+  symlinkSync(copies, join(data, "backups"), "junction");
+  const cli = spawnSync(process.execPath, ["src/main.ts", "backup"], {
+    windowsHide: true, encoding: "utf8", env: { ...process.env, AIO_HOME: home }, timeout: 20_000 });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(JSON.parse(cli.stdout).ok, true);
+  const db = connect(join(data, "aio.db")), now = Date.now;
+  const result = ROUTES["POST /api/backups"]!({ home, db, now,
+    attach: { userHome: home, claude: null, backupDir: copies, now } }, new URLSearchParams(), {});
+  assert.ok((result as { ok: boolean }).ok);
+  assert.equal(readdirSync(copies).length, 2);
+  assert.ok(lastGoodBackup(join(data, "backups"))?.newest);
+});
 
 test("a backup holds what a second connection wrote into the WAL, and restores", () => {
   const dir = temp();

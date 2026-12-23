@@ -59,7 +59,11 @@ test("candidate, all open transitions and required fields are checked on the res
   edit({ status: "dang_cho", waiting_for: "phản hồi", review_at: "2027-01-01" });
   assert.throws(() => edit({ review_at: null }), bad);
   assert.throws(() => edit({ waiting_for: null }), bad);
-  for (const status of ["dang_lam", "mo", "dang_cho", "mo"] as const) assert.equal(edit({ status }).status, status);
+  assert.equal(edit({ status: "dang_lam" }).waiting_for, null);
+  assert.equal(edit({ status: "mo" }).status, "mo");
+  assert.throws(() => edit({ status: "dang_cho" }), bad);
+  assert.equal(edit({ status: "dang_cho", waiting_for: "giấy" }).status, "dang_cho");
+  assert.equal(edit({ status: "mo" }).waiting_for, null);
 });
 
 test("cancel needs a reason, reopen either terminal state only with a checkpoint, flag no criteria", () => {
@@ -165,4 +169,40 @@ test("two connections race on the same revision and the loser sees the winning r
     ctx.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("partial evidence, stale steps, goal change, closure and replay retain the history", t => {
+  const ctx = makeCtx();
+  t.after(() => ctx.db.close());
+  const work_id = workOpen(ctx, { ...basic, next_step: "Chờ bản thử", criteria: ["A", "B", "C", "D", "E"] }).work.id;
+  const results = workGet(ctx, work_id).criteria.map(c => ({ criterion_id: c.id, status: "dat" as const, evidence: "Đã thử " + c.text }));
+  const update = { work_id, op_id: "partial", expected_revision: 1, results: results.slice(0, 4),
+    status: "dang_cho" as const, waiting_for: "Duyệt", review_at: "2026-12-25", checkpoint: { body: "Đã thử bốn mục" } };
+  const saved = workUpdate(ctx, update);
+  assert.match(saved.reminder!, /Chờ bản thử/);
+  assert.deepEqual(workUpdate(ctx, update), saved);
+  assert.deepEqual(workGet(ctx, work_id).criteria.map(c => c.status), ["dat", "dat", "dat", "dat", "chua_kiem"]);
+  const close = { work_id, expected_revision: 2, outcome: "xong" as const, summary: "Đã thử đủ" };
+  assert.throws(() => workClose(ctx, close), bad);
+  for (const results of [[update.results[0]!, update.results[0]!], [{ ...update.results[0]!, criterion_id: "khac" }]]) {
+    assert.throws(() => workUpdate(ctx, { work_id, expected_revision: 2, results }), { code: "INVALID" });
+    assert.throws(() => workClose(ctx, { ...close, results }), { code: "INVALID" });
+  }
+  const changed = workUpdate(ctx, { work_id, expected_revision: 2, status: "mo", goal: "In hai mặt" });
+  assert.equal(changed.work.waiting_for, null);
+  assert.ok(workGet(ctx, work_id).criteria.every(c => !c.evidence && c.status === "chua_kiem"));
+  const detail = () => JSON.parse(String(ctx.db.prepare("SELECT detail FROM event WHERE object_id=? ORDER BY id DESC LIMIT 1").get(work_id)!.detail));
+  assert.equal(detail().before.criteria[3].evidence, "Đã thử D");
+  assert.equal(detail().before.goal, basic.goal);
+  assert.equal(detail().before.waiting_for, "Duyệt");
+  const done = { ...close, expected_revision: 3, op_id: "done", results };
+  const closed = workClose(ctx, done);
+  assert.equal(closed.work.next_step, null);
+  assert.equal(detail().before.next_step, "Chờ bản thử");
+  const reopened = workUpdate(ctx, { work_id, expected_revision: 4, status: "mo", checkpoint: { body: "Rà lại" } });
+  assert.equal(reopened.work.next_step, null);
+  assert.deepEqual(workClose(ctx, done), closed);
+  assert.deepEqual(workUpdate(ctx, update), saved);
+  assert.equal(workGet(ctx, work_id).work.revision, 5);
+  assert.equal(ctx.db.prepare("SELECT count(*) n FROM checkpoint WHERE work_id=?").get(work_id)?.n, 3);
 });

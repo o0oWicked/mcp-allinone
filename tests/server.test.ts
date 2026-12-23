@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createServer } from "../src/server/tools.ts";
+import { instructions } from "../src/core/skills.ts";
 import { makeCtx, TOOLS } from "./helpers.ts";
 
 const main = "src/main.ts";
@@ -33,7 +36,7 @@ test("two SDK processes share work, bind verified quotes per client, and keep st
     assert.deepEqual(tools.map(tool => tool.name).sort(), [...TOOLS].sort());
     for (const tool of tools) {
       assert.equal(tool.inputSchema.additionalProperties, false);
-      assert.equal("session_id" in tool.inputSchema.properties!, !tool.annotations?.readOnlyHint && tool.name !== "job_manage", tool.name);
+      assert.equal("session_id" in tool.inputSchema.properties!, !tool.annotations?.readOnlyHint && tool.name !== "job_cancel", tool.name);
     }
     return async (name: string, args: Record<string, unknown>, fail = false) => {
       const result = await client.callTool({ name, arguments: args }) as CallToolResult;
@@ -89,4 +92,133 @@ test("two SDK processes share work, bind verified quotes per client, and keep st
   const check = JSON.parse(command(["check-backup", copy.path]));
   assert.equal(check.ok, true);
   assert.equal(check.counts.work, 1);
+});
+
+test("public guidance uses registered tool names and keeps job observation read-only", async t => {
+  const ctx = makeCtx();
+  const server = createServer(ctx);
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); ctx.db.close(); });
+  await server.connect(b);
+  await client.connect(a);
+  const { tools } = await client.listTools();
+  const names = new Set(tools.map(tool => tool.name));
+  assert.equal(names.size, 21);
+  for (const tool of tools) {
+    const destructive = ["work_update", "work_decide", "work_close", "note_capture", "quick_change", "memory_record",
+      "file_change", "command_run", "worker_start", "job_cancel"].includes(tool.name);
+    assert.equal(tool.annotations?.destructiveHint, destructive, tool.name);
+    if (tool.name === "job_get") assert.equal(tool.annotations?.readOnlyHint, true);
+  }
+  t.diagnostic(`Khai báo ${tools.length} công cụ: ${Buffer.byteLength(JSON.stringify(tools))} byte`);
+  const texts = [instructions([]), ...tools.map(tool => tool.description ?? "")];
+  for (const tool of tools) {
+    JSON.stringify(tool.inputSchema, (key, value) => {
+      if (key === "description") texts.push(value);
+      return value;
+    });
+  }
+  for (const path of globSync("packs/*/skills/*/SKILL.md")) {
+    const body = readFileSync(path, "utf8");
+    assert.match(body, /work_update.*work_close/);
+    texts.push(body);
+  }
+  for (const path of globSync(["src/core/*.ts", "src/adapters/*.ts", "src/assistant/*.ts", "src/hooks/*.ts", "src/server/tools.ts", "src/jobs/runner.ts"])) {
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      // Exclude identifiers in code and the historical operation names stored in events.
+      for (const m of line.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`]*)`|'([^']*)'/gu)) {
+        const value = (m[1] ?? m[2] ?? m[3]!).replace(/\$\{[^}]*\}/g, "");
+        if (/[À-ỹ]/u.test(value)) texts.push(value);
+      }
+    }
+  }
+  const family = /\b(?:work|context|agenda|note|quick|memory|workspace|file|git|document|command|worker|job|skill)(?:_[a-z]+(?:_[a-z]+)*|[A-Z][a-zA-Z]*)\b/g;
+  const fields = new Set(["work_id", "job_id", "note_id", "work_label", "workspace_label", "file_hash"]);
+  for (const text of texts) {
+    for (const name of text.match(family) ?? []) assert.ok(fields.has(name) || names.has(name), name + " trong " + text);
+  }
+});
+
+test("log only operational fields, including invalid arguments and both transports", async t => {
+  const home = mkdtempSync(join(tmpdir(), "aio-call-"));
+  const ctx = makeCtx({ path: join(home, "aio.db"), client: { name: "chatgpt", maxLabel: "noi_bo", sessionId: null } });
+  t.after(() => { ctx.db.close(); rmSync(home, { recursive: true, force: true }); });
+  for (const via of ["http", "stdio"] as const) {
+    const server = createServer(ctx, undefined, via);
+    const client = new Client({ name: "test", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    try {
+      const raw = "Nội dung riêng";
+      const call = async (args: Record<string, unknown>) =>
+        client.callTool({ name: "work_open", arguments: args }) as Promise<CallToolResult>;
+      assert.equal((await call({ extra: raw })).isError, true);
+      const result = await call({ title: raw, goal: raw, op_id: via });
+      const text = result.content[0]!;
+      assert.ok(text.type === "text" && JSON.parse(text.text).op_id === via);
+      await assert.rejects(client.callTool({ name: "absent", arguments: { raw } }));
+    } finally { await client.close(); await server.close(); }
+  }
+  const dir = join(home, "calls");
+  const log = readdirSync(dir).sort().map(p => readFileSync(join(dir, p), "utf8")).join("");
+  assert.doesNotMatch(log, /Nội dung riêng|Kiểm tra|extra|raw/);
+  const entries = log.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(entries.length, 6);
+  for (const via of ["http", "stdio"]) {
+    const rows = entries.filter(r => r.via === via);
+    assert.deepEqual(rows.map(r => r.code), ["INVALID", undefined, "INVALID"]);
+    assert.deepEqual(rows.map(r => r.ok), [false, true, false]);
+    assert.ok(rows.every(r => r.ms >= 0 && r.bytes_in > 0 && r.bytes_out > 0 && r.client === "chatgpt"));
+  }
+});
+
+test("only a verified session may infer the work, replay keeps the first binding and the original step", async t => {
+  const home = mkdtempSync(join(tmpdir(), "aio-link-"));
+  const path = join(home, "files");
+  mkdirSync(path);
+  const ctx = makeCtx({ path: join(home, "ledger", "aio.db"), client: { name: "claude-code", maxLabel: "noi_bo", sessionId: null },
+    workspaces: [{ name: "demo", rights: ["doc", "sua"], label: "noi_bo", path }] });
+  const server = createServer(ctx);
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    ctx.db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  await server.connect(b);
+  await client.connect(a);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = await client.callTool({ name, arguments: args }) as CallToolResult;
+    const first = r.content[0]!;
+    assert.ok(first.type === "text" && !r.isError, JSON.stringify(r.content));
+    return JSON.parse(first.text);
+  };
+  const session_id = "session-a";
+  ctx.db.prepare("INSERT INTO session(id,client,started_at,last_seen) VALUES(?,?,?,?)")
+    .run(session_id, ctx.client.name, "2026-01-01", "2026-01-01");
+  const open = { session_id, workspace: "demo", title: "Soạn", goal: "Đọc", next_step: "Gửi bản thử", criteria: ["Đọc lại"] };
+  const first = await call("work_open", open);
+  const change = (path: string) => ({ changes: [{ workspace: "demo", path, action: "tao", text: "Đã đọc" }] });
+  for (const session_id of [undefined, "chua-xac-thuc"]) {
+    const free = await call("file_change", { session_id, ...change((session_id ?? "khong") + ".txt") });
+    assert.equal(free.work_id, null);
+    assert.match(free.nhac.join(" "), /Chưa gắn việc/);
+  }
+  const request = { session_id, op_id: "ghi", ...change("moc.txt") };
+  const linked = await call("file_change", request);
+  assert.equal(linked.work_id, first.work_id);
+  assert.ok(linked.nhac.join(" ").includes(first.work_id));
+  assert.match(linked.readback, /file_change.*undo_change_id/);
+  const update = await call("work_update", { work_id: first.work_id, expected_revision: 1, checkpoint: { body: "Đã đọc" },
+    results: [{ criterion_id: first.criteria[0].id, status: "dat", evidence: "Đủ trang" }] });
+  assert.match(update.nhac.join(" "), /Gửi bản thử/);
+  await call("work_close", { work_id: first.work_id, expected_revision: 2, outcome: "xong", summary: "Đủ trang" });
+  const second = await call("work_open", open);
+  assert.notEqual(second.work_id, first.work_id);
+  assert.deepEqual(await call("file_change", request), linked);
+  assert.equal(ctx.db.prepare("SELECT count(*) n FROM event WHERE tool='file_change' AND object_id=?").get(first.work_id)?.n, 1);
 });

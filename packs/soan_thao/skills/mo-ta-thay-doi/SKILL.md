@@ -33,4 +33,6 @@ Nguồn đọc và nơi viết thường là hai thư mục khác nhau. Thư m�
 1. Có mẫu ở ngăn mẫu thì dùng làm template. Tạo bằng document_create, kind word, lưu vào ngăn đang làm, tên theo quy tắc đặt tên của thư mục.
 2. Đọc lại file vừa tạo bằng file_read. So từng con số, tên màn hình, ngày với căn cứ.
 3. Báo người dùng: đường dẫn file, phần chưa xác nhận, chỗ hồ sơ và mã lệch nhau. Nhắc xem bố cục bằng Word trước khi gửi.
-4. Ghi tiến độ và đường dẫn bằng work_update. Người dùng chốt nội dung nào thì ghi bằng work_decide. Chuyển sang ngăn kết quả chỉ khi người dùng nói chốt.
+4. Ghi đường dẫn vào sổ. Người dùng chốt nội dung nào thì ghi bằng work_decide. Chỉ chuyển sang ngăn kết quả khi người dùng chốt.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

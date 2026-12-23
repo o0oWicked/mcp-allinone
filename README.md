@@ -55,7 +55,7 @@ node src/main.ts stdio --client codex-cli
 
 Đọc kỹ hook trước khi bật vì chúng có thể lưu lời nhắn để đối chiếu quyết định. Nếu đặt biến `AIO_HOME`, dùng cùng giá trị cho MCP và hook. Mở lại ứng dụng, duyệt cấu hình nếu được hỏi, rồi yêu cầu gọi `workspace_inspect` với `{}`. Kiểm tra tên và quyền trong kết quả.
 
-## 20 công cụ MCP
+## 21 công cụ MCP
 
 Danh sách được đăng ký trong [src/server/tools.ts](src/server/tools.ts).
 
@@ -67,7 +67,7 @@ Danh sách được đăng ký trong [src/server/tools.ts](src/server/tools.ts).
 | Tìm và ghi thông tin dùng lâu dài | `memory_search`, `memory_record` |
 | Duyệt, tìm trong thư mục, đọc file và xem thay đổi Git | `workspace_inspect`, `file_read`, `git_changes` |
 | Tạo, sửa, chuyển hoặc xóa file văn bản, tạo tài liệu Word hoặc Excel | `file_change`, `document_create` |
-| Chạy lệnh, giao việc cho Codex hoặc Claude, xem kết quả hoặc hủy tác vụ | `command_run`, `worker_start`, `job_manage` |
+| Chạy lệnh, giao việc cho Codex hoặc Claude, xem kết quả hoặc hủy tác vụ | `command_run`, `worker_start`, `job_get`, `job_cancel` |
 | Liệt kê hoặc đọc hướng dẫn theo loại việc | `skill_get` |
 
 AIO lưu lời nhắc nhưng không tự đổ chuông. Đọc chữ từ ảnh hoặc PDF quét cần Tesseract OCR kèm dữ liệu tiếng Việt `vie.traineddata` đặt trong `data/tessdata` của bản cài. Các tác vụ dùng CLI cần cài ứng dụng tương ứng và đăng nhập khi cần.
@@ -94,6 +94,21 @@ Copy-Item config/tu-xa.example.json config/tu-xa.json
 
 4. Mở trang điều khiển ít nhất một lần để AIO tạo thư mục dữ liệu. Mở `AIO-TuXa.cmd`. Mặc định script tìm `C:\Program Files (x86)\cloudflared\cloudflared.exe`. Nhập email đăng nhập đúng chữ hoa thường. Khi được nhắc, chép lệnh kết nối từ trang tunnel vào clipboard rồi nhấn Enter. Script lấy token, xóa clipboard và lưu token đã mã hóa theo tài khoản Windows. Giữ cửa sổ mở trong lúc sử dụng.
 5. Trong ứng dụng hỗ trợ MCP qua Streamable HTTP và OAuth, nhập `https://aio.example.com/mcp`, đăng nhập qua Access và thử `workspace_inspect`. AIO kiểm tra chữ ký, bên phát hành, AUD, hạn dùng và email trong JWT do Access gửi. Mở URL bằng trình duyệt gửi GET nên không kiểm tra được thao tác MCP cần POST.
+
+## Khôi phục từ bản sao lưu
+
+AIO kiểm tra khi mở và mỗi giờ khi còn chạy. Nếu bản đạt gần nhất đã quá 24 giờ, AIO tạo bản mới trong `data/backups/`. Mỗi bản chỉ chứa sổ SQLite. Hãy giữ riêng cấu hình, tài liệu, hồ sơ tác vụ trong `data/jobs/` và dữ liệu hoàn tác file. Nên cất thêm một bản ở ổ khác.
+
+1. Dừng hoặc chờ các tác vụ nền kết thúc. Đóng ứng dụng đang dùng AIO, cửa sổ từ xa, trang điều khiển và các tiến trình AIO để không còn kết nối nào ghi vào sổ.
+2. Giữ nguyên bản sao lưu gốc. Kiểm tra ngay tại chỗ bằng lệnh bên dưới, thay đường dẫn bằng bản muốn dùng. Chỉ tiếp tục khi kết quả có `"ok":true`. Nếu không đạt, thử bản cũ hơn.
+
+   ```powershell
+   node src/main.ts check-backup "data/backups/aio-YYYYMMDD-HHmmss.db"
+   ```
+
+3. Chép bản đạt vào một thư mục trống, đặt tên `aio.db` và chạy lại `check-backup` với đường dẫn tới bản vừa chép. Khi bản này cũng đạt, chuyển sổ hiện tại `data/aio.db` cùng các file `aio.db-wal`, `aio.db-shm` và `aio.db-journal` nếu có sang một thư mục riêng để có thể quay lại. Nếu file còn bị giữ, dừng ở đây và đóng ứng dụng đang dùng nó.
+4. Đảm bảo không còn file phụ cũ cạnh sổ, rồi chép riêng `aio.db` đã kiểm vào `data/`. Không ghép bản khôi phục với WAL hoặc SHM cũ.
+5. Mở lại trang điều khiển, kiểm tra vài việc, lời nhắc và quyền thư mục. Thử đọc một file và giao một lệnh chỉ đọc trong thư mục được phép, rồi xem kết quả bằng `job_get`. Đối chiếu các tác vụ mất liên lạc trước khi chạy lại. Nếu có lỗi, đóng AIO, cất riêng bộ file vừa thử và đưa cả bộ file đã giữ ở bước 3 về chỗ cũ.
 
 ## Kiểm tra
 

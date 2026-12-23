@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +82,53 @@ async function post(url: URL, extra: Record<string, string>, body = rpc, chunked
   assert.equal(res.headers["mcp-session-id"], undefined);
   return { status: res.statusCode, text };
 }
+
+test("HTTP records malformed JSON, SDK errors and throttled 401s without request contents", async t => {
+  const { env, start } = setup(t);
+  const { url } = await start();
+  const auth = { ...openai, Authorization: "Bearer " + token };
+  assert.equal((await post(url, auth, "{private.txt")).status, 400);
+  assert.equal((await post(url, auth, '{"private":"private.txt"}')).status, 400);
+  assert.equal((await post(url, { ...auth, "MCP-Protocol-Version": "unsupported" })).status, 400);
+  assert.equal((await post(url, { ...auth, Accept: "application/json" })).status, 406);
+  for (let i = 0; i < 15; i++) assert.equal((await post(url, {})).status, 401);
+  const dir = join(env.AIO_HOME, "data", "calls");
+  const log = readdirSync(dir).sort().map(n => readFileSync(join(dir, n), "utf8")).join("");
+  assert.ok(!log.includes(token));
+  assert.doesNotMatch(log, /private|unsupported|User-Agent|openai-mcp|Bearer|Parse error/i);
+  const entries = log.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(entries.map(e => e.code), ["HTTP_400_JSON", "HTTP_400_SDK", "HTTP_400_SDK", "HTTP_406", ...Array(10).fill("HTTP_401")]);
+  assert.ok(entries.every(e => e.tool === "http" && e.via === "http" && !e.ok));
+
+  const backups = join(env.AIO_HOME, "data", "backups");
+  const deadline = Date.now() + 15_000;
+  const backupCount = () => existsSync(backups) ? readdirSync(backups).length : 0;
+  while (backupCount() !== 1 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
+  }
+  assert.equal(backupCount(), 1);
+});
+
+test("HTTP 200 can carry a tool error, and a blocked log cannot break a successful call", async t => {
+  const { env, start } = setup(t);
+  const { url } = await start();
+  const call = (name: string, args: object) => post(url, { ...openai, Authorization: "Bearer " + token },
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }));
+  const failed = await call("workspace_inspect", { workspace: "private-folder" });
+  assert.equal(failed.status, 200);
+  assert.equal(JSON.parse(failed.text).result.isError, true);
+  const dir = join(env.AIO_HOME, "data", "calls");
+  const raw = readFileSync(join(dir, readdirSync(dir)[0]!), "utf8");
+  assert.doesNotMatch(raw, /private-folder|Không thấy/);
+  const entry = JSON.parse(raw);
+  assert.deepEqual([entry.via, entry.client, entry.tool, entry.ok], ["http", "chatgpt", "workspace_inspect", false]);
+  rmSync(dir, { recursive: true });
+  writeFileSync(dir, "blocked");
+  const success = await call("agenda_get", {});
+  assert.equal(success.status, 200);
+  assert.ok(!JSON.parse(success.text).result.isError);
+  assert.match(success.text, /git_changes/);
+});
 
 test("a replayed question stops naming a project that is no longer visible", async t => {
   const { ctx, start, connect } = setup(t);

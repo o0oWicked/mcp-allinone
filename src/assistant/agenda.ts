@@ -19,13 +19,14 @@ export interface ProjectState {
   id: string; name: string;
   /** What the ledger says was committed to. */
   committed: { open: number; overdue: number; works: { id: string; title: string; status: WorkStatus; due_at: string | null }[] };
-  /** What the repositories show. Empty from a phone. */
+  /** Empty unless the caller requested a Git check. */
   observed: ({ path: string } & RepoState)[];
   confidence: "đã đọc git" | "chưa xác minh";
 }
 export type Agenda = {
   text: string; need_you: AgendaItem[]; overdue: AgendaItem[]; today: AgendaItem[]; upcoming: AgendaItem[];
   waiting: AgendaItem[]; projects: ProjectState[]; inbox_count: number;
+  can_ra_soat: AgendaItem[]; nhac_qua_gio: AgendaItem[]; xem_git?: string;
   /** The newest unfiled notes, so one can be picked and filed. */
   inbox: { id: string; raw: string; created_at: string }[];
 } & Coverage;
@@ -33,7 +34,6 @@ export type Agenda = {
 const TEXT_MAX = 1490;
 const INBOX_MAX = 10;
 const INBOX_RAW_MAX = 500;
-const GIT_BUDGET_MS = 4000;
 const NEED_MAX = 3;
 const OLD_NOTE_DAYS = 14;
 
@@ -42,7 +42,7 @@ const visible = (ctx: Ctx, ...labels: Labels) =>
   canSee(ctx.client, maxLabel("noi_bo", ...labels.filter((l): l is Label => !!l)));
 
 /** `gitBudgetMs` is the time all repositories share; the rest are reported as skipped. */
-export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: string } = {}, gitBudgetMs = GIT_BUDGET_MS): Agenda {
+export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: string } = {}, gitBudgetMs = 0): Agenda {
   const range = input.range ?? "hom_nay";
   if (!["hom_nay", "tuan_nay", "tat_ca"].includes(range))
     throw new AioError("INVALID", "range phải là hom_nay, tuan_nay hoặc tat_ca.");
@@ -64,6 +64,7 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
   const todayItems: AgendaItem[] = [];
   const upcoming: AgendaItem[] = [];
   const waiting: AgendaItem[] = [];
+  const review: AgendaItem[] = [];
   const reviewDue: AgendaItem[] = [];
   const candidates: AgendaItem[] = [];
   const byProject = new Map<string, ProjectState["committed"]>();
@@ -86,6 +87,12 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
       continue;
     }
     const isOverdue = !!w.due_at && whenEnd(w.due_at) < now;
+    if (w.status === "dang_lam" && review.length < 5) {
+      const reasons = [];
+      if (now - Date.parse(w.updated_at) > 3 * DAY) reasons.push("Hơn 3 ngày chưa cập nhật");
+      if (!w.next_step?.trim()) reasons.push("Chưa có bước tiếp theo");
+      if (reasons.length) review.push(item(reasons.join(". "), w.updated_at));
+    }
     if (w.project_id) {
       const c = byProject.get(w.project_id) ?? { open: 0, overdue: 0, works: [] };
       c.open++;
@@ -119,11 +126,12 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
   }
 
   let pastReminders = 0;
+  const earlier: AgendaItem[] = [];
   const reminders = ctx.db.prepare(`SELECT r.id, r.text, r.remind_at, n.label AS note_label, w.label AS work_label,
       pn.label AS note_project_label, pw.label AS work_project_label, COALESCE(w.project_id, n.project_id) AS project_id
     FROM reminder r LEFT JOIN note n ON n.id=r.note_id LEFT JOIN work w ON w.id=r.work_id
       LEFT JOIN project pn ON pn.id=n.project_id LEFT JOIN project pw ON pw.id=w.project_id
-    WHERE r.status<>'huy' ORDER BY r.remind_at, r.id`).all() as unknown as {
+    WHERE r.status IN ('da_nho','da_dat') ORDER BY r.remind_at DESC, r.id`).all() as unknown as {
       id: string; text: string; remind_at: string; project_id: string | null;
       note_label: Label | null; work_label: Label | null; note_project_label: Label | null; work_project_label: Label | null;
     }[];
@@ -131,11 +139,14 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
     if (!inScope(r.project_id)) continue;
     if (!visible(ctx, r.note_label, r.work_label, r.note_project_label, r.work_project_label)) { hidden++; continue; }
     const at = Date.parse(r.remind_at);
-    if (at < dayStart) { if (at >= dayStart - 7 * DAY) pastReminders++; continue; }
-    put(at, {
+    if (at < now && ++pastReminders > 10) continue;
+    const item: AgendaItem = {
       kind: "nhac", id: r.id, title: r.text, when: r.remind_at,
       why: at < now ? `Đã qua giờ nhắc ${say(r.remind_at)}` : `Nhắc ${say(r.remind_at)}`,
-    });
+    };
+    // Today's elapsed reminders share the same ten slots as those from earlier days.
+    if (at < dayStart) earlier.push(item);
+    else put(at, item);
   }
 
   const conflicts: AgendaItem[] = [];
@@ -198,7 +209,7 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
   let skipped = 0;
   const gitEnd = performance.now() + gitBudgetMs; // real elapsed time, not the ledger clock
   const projects: ProjectState[] = [...shown].sort((a, b) => weight(b) - weight(a)).map((p) => {
-    const repos = projectSources(ctx, p.id).filter((s) => s.kind === "repo" || s.kind === "worktree");
+    const repos = gitBudgetMs > 0 ? projectSources(ctx, p.id).filter((s) => s.kind === "repo" || s.kind === "worktree") : [];
     const observed = repos.map((s) => {
       const left = gitEnd - performance.now();
       if (left < 200) { skipped++; return { path: s.path, ok: false, why: "Bỏ qua để trả lời nhanh." }; }
@@ -210,13 +221,17 @@ export function agendaGet(ctx: Ctx, input: { range?: AgendaRange; project?: stri
     };
   });
 
+  const extra = Math.max(0, pastReminders - 10);
   const reasons = [
+    ...(extra ? [`Còn ${extra} lời nhắc cũ hơn chưa xử lý.`] : []),
     ...(hidden ? [HIDDEN_REASON] : []),
     ...(skipped ? [`Bỏ qua ${skipped} repo để trả lời trong vài giây.`] : []),
   ];
   const result = {
     need_you: needYou, overdue, today: todayItems, upcoming, waiting, projects, inbox_count: inboxCount, inbox,
-    omitted_count: hidden + skipped, omitted_reason: reasons,
+    can_ra_soat: review, nhac_qua_gio: earlier,
+    ...(gitBudgetMs > 0 ? {} : { xem_git: "Để xem Git, gọi git_changes với workspace và path của kho mã." }),
+    omitted_count: hidden + skipped + extra, omitted_reason: reasons,
     ...(later ? { next: `Còn ${later} mục ngoài khoảng này; gọi agenda_get với range ${range === "hom_nay" ? "tuan_nay" : "tat_ca"}.` } : {}),
   };
   return { text: render(ctx, result, { range, needRest, later, pastReminders, hidden }), ...result };
@@ -246,6 +261,8 @@ function render(
   if (o.needRest) body.push(`Còn ${o.needRest} mục khác cũng cần anh.`);
   section("Quá hạn:", a.overdue);
   section("Hôm nay:", a.today);
+  section("Lời nhắc từ hôm trước:", a.nhac_qua_gio);
+  section("Cần rà soát:", a.can_ra_soat);
   section("Sắp tới:", a.upcoming);
   section("Đang chờ:", a.waiting);
   if (!body.length) body.push("Sổ chưa ghi việc gì đến hạn, đến hẹn hay đang chờ anh trong khoảng này.");
@@ -270,7 +287,8 @@ function render(
   const foot: string[] = [];
   if (a.inbox_count) foot.push(`Hộp thư: ${a.inbox_count} ghi chú chưa xếp.`);
   if (o.later) foot.push(`Ngoài khoảng ${o.range === "hom_nay" ? "hôm nay" : "tuần này"} còn ${o.later} mục.`);
-  if (o.pastReminders) foot.push(`${o.pastReminders} lời nhắc đã qua giờ trong 7 ngày (không biết chuông có reo không).`);
+  if (o.pastReminders) foot.push(`${o.pastReminders} lời nhắc đã qua giờ chưa xử lý.`);
+  if (a.xem_git) foot.push(a.xem_git);
   if (o.hidden) foot.push(`Không hiện ${o.hidden} mục vì quyền của kênh này.`);
   foot.push("Chưa kiểm: lịch hôm nay (chưa nối nguồn lịch), chuông trên điện thoại.");
 

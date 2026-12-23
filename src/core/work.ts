@@ -1,12 +1,15 @@
 import { indexText, logEvent, mutate, newId } from "./db.ts";
 import { AioError } from "./errors.ts";
+import { unchecked } from "./jobs.ts";
 import { canSee, maxLabel } from "./label.ts";
 import { memoryById, projectLabel, recordMemoryInTx, requireVisible } from "./memory.ts";
+import { projectSources } from "./project.ts";
 import { fold, ftsQuery } from "./text.ts";
 import { iso, parseWhen } from "./time.ts";
 import type { Coverage, Criterion, Ctx, Label, Pack, Reminder, Risk, Work, WorkStatus } from "./types.ts";
 
 interface OpenInput {
+  workspace?: string;
   op_id?: string;
   work_id?: string;
   title?: string;
@@ -39,6 +42,7 @@ interface UpdateInput {
   review_at?: string | null;
   risk?: Risk;
   checkpoint?: Checkpoint;
+  results?: CloseInput["results"];
 }
 
 interface CloseInput {
@@ -48,6 +52,7 @@ interface CloseInput {
   outcome: "xong" | "huy";
   results?: { criterion_id: string; status: Criterion["status"]; evidence?: string }[];
   summary: string;
+  unchecked_reason?: string;
   lessons?: string[];
 }
 
@@ -136,6 +141,32 @@ export function insertWork(ctx: Ctx, input: OpenInput): Work {
   return refresh(ctx, id);
 }
 
+/** Resolve only inside the original mutation, after the op_id replay check. */
+export function sessionWork(ctx: Ctx, workspaces: string[]): string | null {
+  const { sessionId, name } = ctx.client;
+  if (!sessionId || !ctx.db.prepare("SELECT 1 FROM session WHERE id=? AND client=?").get(sessionId, name)) return null;
+  const rows = ctx.db.prepare(`SELECT DISTINCT w.id FROM work w JOIN event e ON e.object_id=w.id
+    WHERE e.tool='workOpen' AND e.session_id=? AND e.client=? AND w.status IN ('mo','dang_lam','dang_cho') LIMIT 2`)
+    .all(sessionId, name);
+  if (rows.length !== 1) return null;
+  const id = String(rows[0]!.id);
+  const opened = ctx.db.prepare(`SELECT json_extract(detail,'$.workspace') workspace FROM event
+    WHERE tool='workOpen' AND session_id=? AND client=? AND object_id=?`).all(sessionId, name, id);
+  try {
+    const { work } = workGet(ctx, id);
+    const sources = work.project_id ? projectSources(ctx, work.project_id) : [];
+    for (const workspace of new Set(workspaces)) {
+      if (opened.some(row => row.workspace === workspace)) continue;
+      const ws = ctx.workspaces.find(w => w.name === workspace);
+      if (!ws || !sources.some(s => s.kind !== "doc" && s.path === ws.path)) return null;
+    }
+  } catch (error) {
+    if (error instanceof AioError && error.code === "FORBIDDEN") return null;
+    throw error;
+  }
+  return id;
+}
+
 export function workOpen(ctx: Ctx, input: OpenInput) {
   const result = mutate(ctx, "workOpen", input, () => {
     const created = input.work_id == null;
@@ -146,7 +177,7 @@ export function workOpen(ctx: Ctx, input: OpenInput) {
         ON CONFLICT(id) DO UPDATE SET work_id=excluded.work_id,last_seen=excluded.last_seen`)
         .run(ctx.client.sessionId, ctx.client.name, work.id, at, at);
     }
-    logEvent(ctx, "workOpen", work.id, created ? "tao" : "tiep_tuc");
+    logEvent(ctx, "workOpen", work.id, created ? "tao" : "tiep_tuc", { workspace: input.workspace });
     const title = fold(work.title);
     const similar = workSearch(ctx, {}).items.filter(w => w.id !== work.id && open.includes(w.status)
       && (fold(w.title).includes(title) || title.includes(fold(w.title)) || fold(w.goal) === fold(work.goal)))
@@ -217,6 +248,26 @@ function reviseCriteria(ctx: Ctx, work: Work, current: Criterion[], texts: strin
   return goalChanged ? kept : [];
 }
 
+function applyResults(ctx: Ctx, criteria: Criterion[], results: CloseInput["results"]) {
+  const seen = new Set<string>();
+  for (const r of results ?? []) {
+    const c = criteria.find(c => c.id === r.criterion_id);
+    if (!c || seen.has(c.id) || !["dat", "truot", "chua_kiem"].includes(r.status)) {
+      throw new AioError("INVALID", "Hãy gửi một kết quả hợp lệ cho mỗi tiêu chí hiện tại.");
+    }
+    seen.add(c.id);
+    c.status = r.status;
+    c.evidence = r.evidence?.trim() || null;
+    ctx.db.prepare("UPDATE criterion SET status=?,evidence=? WHERE id=?").run(c.status, c.evidence, c.id);
+  }
+  return [...seen];
+}
+
+function previous(old: Work, work: Work, criteria?: Criterion[]) {
+  const fields = (Object.keys(old) as (keyof Work)[]).filter(k => k !== "packs" && old[k] !== work[k]);
+  return { ...Object.fromEntries(fields.map(k => [k, old[k]])), ...(criteria && { criteria }) };
+}
+
 export function workUpdate(ctx: Ctx, input: UpdateInput) {
   const result = mutate(ctx, "workUpdate", input, () => {
     const { work: old, criteria } = workGet(ctx, input.work_id);
@@ -238,21 +289,26 @@ export function workUpdate(ctx: Ctx, input: UpdateInput) {
       }
     }
     w.status = input.status ?? old.status;
+    if (old.status === "dang_cho" && w.status !== old.status && input.waiting_for === undefined) w.waiting_for = null;
     // Whoever starts the work without naming anyone is the one doing it.
     if (w.status === "dang_lam" && !w.holder && input.holder === undefined) w.holder = ctx.client.name;
     w.risk = input.risk ?? old.risk;
     transition(ctx, old, w, input.checkpoint);
     const texts = input.criteria ? validateCriteria(ctx, input.criteria) : criteria.map(c => c.text);
-    const affected_criteria = reviseCriteria(ctx, w, criteria, texts, w.goal !== old.goal);
+    const affected_criteria = reviseCriteria(ctx, w, criteria.map(c => ({ ...c })), texts, w.goal !== old.goal);
     ctx.db.prepare(`UPDATE work SET title=?,goal=?,status=?,risk=?,holder=?,next_step=?,waiting_for=?,due_at=?,
       review_at=?,closed_at=NULL,req_version=?,revision=revision+1,updated_at=? WHERE id=?`)
       .run(w.title, w.goal, w.status, w.risk, w.holder, w.next_step, w.waiting_for, w.due_at, w.review_at,
         w.req_version, iso(ctx.now()), w.id);
     const checkpoint_id = input.checkpoint ? checkpoint(ctx, w.id, input.checkpoint) : null;
-    const fields = ["title", "goal", "status", "risk", "holder", "next_step", "waiting_for", "due_at", "review_at", "criteria"]
-      .filter(key => Object.hasOwn(input, key));
-    logEvent(ctx, "workUpdate", w.id, "cap_nhat", { checkpoint_id, fields });
-    return { work: refresh(ctx, w.id), affected_criteria };
+    const current = workGet(ctx, w.id);
+    const seen = applyResults(ctx, current.criteria, input.results);
+    const prior = w.req_version !== old.req_version ? criteria : seen.length ? criteria.filter(c => seen.includes(c.id)) : undefined;
+    const before = previous(old, current.work, prior);
+    logEvent(ctx, "workUpdate", w.id, "cap_nhat", { checkpoint_id, fields: Object.keys(before), before });
+    const reminder = input.checkpoint && input.next_step === undefined && old.next_step
+      ? `Bước tiếp vẫn là “${old.next_step}”. Nếu đã đổi, gửi next_step mới hoặc null để xóa.` : undefined;
+    return { work: refresh(ctx, w.id), affected_criteria: affected_criteria.filter(c => !seen.includes(c.id)), ...(reminder && { reminder }) };
   });
   requireVisible(ctx, result.work.label);
   if (input.op_id) workGet(ctx, result.work.id);
@@ -299,36 +355,36 @@ export function workClose(ctx: Ctx, input: CloseInput) {
     if (!input.summary?.trim()) {
       throw new AioError("BAD_TRANSITION", input.outcome === "huy" ? "Hãy ghi lý do hủy trong summary." : "Hãy ghi tóm tắt kết quả.");
     }
-    const seen = new Set<string>();
-    for (const r of input.results ?? []) {
-      const c = criteria.find(c => c.id === r.criterion_id);
-      if (!c || seen.has(c.id) || !["dat", "truot", "chua_kiem"].includes(r.status)) {
-        throw new AioError("INVALID", "Hãy gửi một kết quả hợp lệ cho mỗi tiêu chí hiện tại.");
-      }
-      seen.add(c.id);
-      c.status = r.status;
-      c.evidence = r.evidence?.trim() || null;
-      ctx.db.prepare("UPDATE criterion SET status=?,evidence=? WHERE id=?").run(c.status, c.evidence, c.id);
+    const left = input.outcome === "xong" ? unchecked(ctx, work.id) : [];
+    if (left.length && !input.unchecked_reason?.trim()) {
+      throw new AioError("BAD_TRANSITION", "Chưa đóng việc. Chạy lệnh còn thiếu bằng command_run với work_id, workspace và name, xem kết quả bằng job_get. Nếu người dùng chấp nhận hoặc AIO không chạy được, gửi lý do trong unchecked_reason.", { unchecked: left });
     }
+    const before = criteria.filter(c => input.results?.some(r => r.criterion_id === c.id)).map(c => ({ ...c }));
+    const seen = applyResults(ctx, criteria, input.results);
     const missing = criteria.filter(c => c.status !== "dat" || !c.evidence?.trim());
     if (input.outcome === "xong" && missing.length) {
       throw new AioError("BAD_TRANSITION", `Hãy kiểm tra đạt và bổ sung bằng chứng cho: ${missing.map(c => c.text).join(", ")}.`,
         { missing });
     }
     const at = iso(ctx.now());
-    ctx.db.prepare("UPDATE work SET status=?,closed_at=?,updated_at=?,revision=revision+1 WHERE id=?")
+    ctx.db.prepare("UPDATE work SET status=?,next_step=NULL,waiting_for=NULL,closed_at=?,updated_at=?,revision=revision+1 WHERE id=?")
       .run(input.outcome, at, at, work.id);
     const note = "Đã đóng việc không có tiêu chí.";
-    const checkpoint_id = checkpoint(ctx, work.id, { body: criteria.length ? input.summary : `${input.summary}\n${note}` });
+    const reason = input.unchecked_reason?.trim();
+    const body = [input.summary, !criteria.length && note, left.length && reason && `Đóng khi chưa kiểm đủ: ${reason}`]
+      .filter(Boolean).join("\n");
+    const checkpoint_id = checkpoint(ctx, work.id, { body });
     for (const body of input.lessons ?? []) {
       recordMemoryInTx(ctx, { kind: "bai_hoc", scope_work: work.id, label: work.label, body }, "workClose");
     }
+    const closed = refresh(ctx, work.id);
     logEvent(ctx, "workClose", work.id, criteria.length ? input.outcome : `${input.outcome}_khong_co_tieu_chi`,
-      { checkpoint_id, criteria: [...seen] });
+      { checkpoint_id, criteria: seen, before: previous(work, closed, seen.length ? before : undefined),
+        unchecked: left, unchecked_reason: reason || undefined });
     const reminders = ctx.db.prepare("SELECT * FROM reminder WHERE work_id=? AND status!='huy' ORDER BY remind_at")
       .all(work.id).map(r => ({ ...r } as unknown as Reminder));
     const open_reminders = visibleReminders(ctx, reminders);
-    return { work: refresh(ctx, work.id), open_reminders, ...(!criteria.length && { note }) };
+    return { work: closed, open_reminders, ...(!criteria.length && { note }) };
   });
   requireVisible(ctx, result.work.label);
   if (input.op_id) {

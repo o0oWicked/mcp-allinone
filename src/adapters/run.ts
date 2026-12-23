@@ -10,7 +10,7 @@ import { checkSlots, environment, finish, jobsRoot, load, save, waitForJob, type
 import { canSee, maxLabel } from "../core/label.ts";
 import { iso } from "../core/time.ts";
 import type { Ctx } from "../core/types.ts";
-import { workGet } from "../core/work.ts";
+import { sessionWork, workGet } from "../core/work.ts";
 import { findWorkspace, locateFolder } from "./files.ts";
 
 export { jobCancel, jobGet, type Job } from "../core/jobs.ts";
@@ -47,14 +47,15 @@ function prepare(ctx: Ctx, input: Command | Worker) {
     throw new AioError("FORBIDDEN", "Lệnh và thợ đọc được cả ổ đĩa, nên ứng dụng này chỉ được chạy khi được xem mọi thư mục đã khai. Người dùng nâng mức đọc của nó ở trang điều khiển, mục Thư mục.");
   const erp = erpBelow(real);
   if (erp) throw new AioError("FORBIDDEN", `Không chạy lệnh ở đây: bên trong có "${erp}" giống thư mục ERP. Chọn path là thư mục con không chứa nó.`);
-  const label = input.work_id ? maxLabel(ws.label, workGet(ctx, input.work_id).work.label) : ws.label;
+  const work_id = input.work_id ?? sessionWork(ctx, [ws.name]);
+  const label = work_id ? maxLabel(ws.label, workGet(ctx, work_id).work.label) : ws.label;
   const plan: Omit<Plan, "temp"> = { cwd: real, root, network: ws.rights.includes("mang"), minutes,
     ...(worker ? { worker: input.worker ?? "codex", task: workerBrief(ws) + input.task } : { argv: argv! }) };
   const job: Job = {
     id: newId("job"), kind: worker ? "tho" : "lenh", workspace: ws.name, path: segments.join("/") || ".", label,
     title: worker ? (plan.worker === "claude" ? "Giao Claude" : "Giao Codex") : input.name ? `Chạy ${input.name}` : "Chạy lệnh",
     state: "dang_chay", exit_code: null, started_at: iso(ctx.now()), ended_at: null,
-    output: "", total_lines: 0, work_id: input.work_id ?? null, note: null,
+    output: "", total_lines: 0, work_id, note: null,
   };
   return { job, plan };
 }
@@ -73,7 +74,8 @@ async function start(ctx: Ctx, input: Command | Worker, seconds: number) {
     writeFileSync(join(dir, "output.txt"), "");
     writeFileSync(join(dir, "live"), "");
     save(dir, { job, pid: null, plan: { ...plan, temp } });
-    logEvent(ctx, tool, job.id, "start", { work_id: job.work_id, name: "task" in input ? null : input.name ?? null });
+    logEvent(ctx, tool, job.id, "start", { work_id: job.work_id, workspace: job.workspace, label: job.label, path: job.path,
+      name: "task" in input ? null : input.name ?? null });
     claimed = true;
     return job.id;
   });
@@ -100,7 +102,7 @@ async function start(ctx: Ctx, input: Command | Worker, seconds: number) {
 }
 
 export async function commandRun(ctx: Ctx, input: Command): Promise<Job> {
-  if ("task" in input) throw new AioError("INVALID", "Gọi workerStart để giao việc cho thợ.");
+  if ("task" in input) throw new AioError("INVALID", "Gọi worker_start để giao việc cho thợ.");
   return start(ctx, input, input.wait_seconds ?? 15);
 }
 

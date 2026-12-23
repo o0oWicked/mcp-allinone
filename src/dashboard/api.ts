@@ -7,7 +7,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { agendaGet, type AgendaRange } from "../assistant/agenda.ts";
 import { quickChange } from "../assistant/change.ts";
-import { backup, checkBackup, pruneBackups } from "../core/backup.ts";
+import { checkBackup, lastGoodBackup, saveCopy } from "../core/backup.ts";
+import { callSummary } from "../core/calls.ts";
 import { CEILINGS, REMOTE, readCeiling, setClientCeiling, type Remote } from "../core/clients.ts";
 import { loadSetup, MODE_WORDS } from "../core/cards.ts";
 import { realFolder, SECRET_DIRS } from "../core/config.ts";
@@ -17,7 +18,7 @@ import { memorySearch } from "../core/memory.ts";
 import { exportMarkdown } from "../core/mirror.ts";
 import { projectList, projectSave, projectSources } from "../core/project.ts";
 import { reviewDecide, reviewList } from "../core/review.ts";
-import { iso } from "../core/time.ts";
+import { DAY, iso } from "../core/time.ts";
 import { fold } from "../core/text.ts";
 import { LABELS, WRITE_MODES, type Ctx } from "../core/types.ts";
 import { attachStatus, changeAttachment, describePlan, repoRoot, sensitive, type Action, type App, type AttachEnv } from "./attach.ts";
@@ -31,7 +32,6 @@ import { decisionBook, folderMaps, eventSentence } from "./views.ts";
 export interface Console { home: string; db: DatabaseSync; now: () => number; attach: AttachEnv; load?: Loader }
 export type Route = (app: Console, query: URLSearchParams, body: unknown) => unknown;
 
-const KEEP = 14;
 const PAGE = 100;
 
 function context(app: Console): Ctx {
@@ -70,7 +70,7 @@ function recorded<T>(app: Console, write: (record: (event: Recorded) => void) =>
 const today: Route = (app, query) => {
   const ctx = context(app);
   const range = (query.get("range") ?? "tuan_nay") as AgendaRange;
-  const { text: _, ...agenda } = agendaGet(ctx, { range });
+  const { text: _, ...agenda } = agendaGet(ctx, { range }, 4000);
   const inbox = app.db.prepare(`SELECT n.id, n.raw, n.client, n.created_at, p.name AS project FROM note n
     LEFT JOIN project p ON p.id=n.project_id WHERE n.status='hop_thu' ORDER BY n.created_at DESC, n.rowid DESC LIMIT ${PAGE}`).all();
   const active = app.db.prepare(`SELECT w.title, p.name AS project, w.next_step, w.updated_at FROM work w
@@ -78,7 +78,11 @@ const today: Route = (app, query) => {
     ORDER BY w.updated_at DESC, w.rowid DESC LIMIT 8`).all();
   const queue = reviewList(ctx, { limit: 1 });
   const needsReview = !!(queue.candidates.length || queue.conflicts.length || queue.stale.length);
-  return { ...agenda, inbox, active, needsReview };
+  let lastBackup: number | null = null;
+  try { lastBackup = lastGoodBackup(backupDir(app))?.at ?? null; } catch { /* Warn below. */ }
+  const now = app.now();
+  return { ...agenda, inbox, active, needsReview, calls: callSummary(app.db.location(), now),
+    lastBackup, backupLate: lastBackup === null || now - lastBackup > DAY };
 };
 
 /** What the buttons on that page may do, and the sentence each one records. */
@@ -467,12 +471,9 @@ const backups: Route = (app) => {
 
 const backupNow: Route = (app) => {
   const dir = backupDir(app);
-  const made = backup(app.db, dir, app.now());
-  const { ok, why } = checkBackup(made.path);
-  // Old copies go only once the new one has proved it opens.
-  const removed = ok ? pruneBackups(dir, KEEP).removed.length : 0;
+  const { path, bytes, ok, why, removed } = saveCopy(app.db, dir, app.now());
   log(context(app), "sao_luu", { ok, removed });
-  return { name: basename(made.path), bytes: made.bytes, ok, why, removed };
+  return { name: basename(path), bytes, ok, why, removed };
 };
 
 const exportNow: Route = (app) => exportMarkdown(context(app), join(app.home, "data", "markdown"));

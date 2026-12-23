@@ -9,7 +9,7 @@ import { logEvent, mutate, newId, sha256 } from "../core/db.ts";
 import { AioError } from "../core/errors.ts";
 import { replaceFile } from "../core/replace.ts";
 import type { Ctx, Workspace } from "../core/types.ts";
-import { workGet } from "../core/work.ts";
+import { sessionWork, workGet } from "../core/work.ts";
 import { requireUndo, requireWrite } from "../core/cards.ts";
 import { maskSecrets } from "../core/text.ts";
 import { decode, findWorkspace, locateTarget, readChecked } from "./files.ts";
@@ -34,7 +34,7 @@ export type Change = { workspace: string; path: string } & (
   | { action: "chuyen"; expected_hash: string; to: string }
   | { action: "xoa"; expected_hash: string });
 export interface ChangedFile { workspace: string; path: string; action: string; hash: string | null; lines?: number }
-export interface ChangeResult { change_id: string; files: ChangedFile[]; readback: string }
+export interface ChangeResult { work_id?: string | null; change_id: string; files: ChangedFile[]; readback: string }
 
 /** One file going from one state to another; null means there is no file. A move is two of these. */
 export interface Step {
@@ -230,7 +230,7 @@ function apply(ctx: Ctx, tool: string, workId: string | null, steps: Step[]): Ap
     const failed = restore();
     const error = ioError(e, at);
     if (!failed.length) throw new AioError(error.code, `${error.message} Chưa file nào bị đổi.`, error.detail);
-    throw new AioError(error.code, `${error.message} Chưa khôi phục được: ${failed.join(", ")}. Gọi file_undo với change_id "${id}".`, { change_id: id });
+    throw new AioError(error.code, `${error.message} Chưa khôi phục được: ${failed.join(", ")}. Gọi file_change với undo_change_id "${id}".`, { change_id: id });
   }
   return { id, folders, dir, restore };
 }
@@ -250,11 +250,11 @@ export function commit(ctx: Ctx, o: {
   let result: ChangeResult;
   try {
     result = mutate(ctx, o.tool, o.input, () => {
-      const workId = o.input.work_id ?? null;
-      if (workId) workGet(ctx, workId);
+      if (o.input.work_id) workGet(ctx, o.input.work_id);
       const steps = o.plan();
+      const workId = o.input.work_id ?? sessionWork(ctx, steps.map(s => s.workspace.name));
       applied = apply(ctx, o.tool, workId, steps);
-      const readback = `${o.check(steps)} ${steps.some((s) => s.before !== null) ? "Bản trước được giữ lại, hoàn" : "Hoàn"} tác bằng file_undo với change_id này.`;
+      const readback = `${o.check(steps)} ${steps.some((s) => s.before !== null) ? "Bản trước được giữ lại, hoàn" : "Hoàn"} tác bằng file_change với undo_change_id là "${applied.id}".`;
       const files = steps.map((s): ChangedFile => ({
         workspace: s.workspace.name, path: s.path, action: s.action, hash: hashOf(s.after),
         ...(s.lines === undefined ? {} : { lines: s.lines }),
@@ -262,13 +262,14 @@ export function commit(ctx: Ctx, o: {
       logEvent(ctx, o.tool, workId ?? applied.id, "ghi", {
         change_id: applied.id, files: files.map(({ workspace, path, action, hash }) => ({ workspace, path, action, hash })),
       });
-      return { change_id: applied.id, files, readback };
+      return { change_id: applied.id, work_id: workId, files, readback };
     });
   } catch (e) {
     // The files were written but the ledger refused: they go back.
     applied?.restore();
     throw e;
   }
+  if (!applied && result.work_id) workGet(ctx, result.work_id);
   if (applied) {
     o.after?.(applied.folders);
     try {
@@ -447,7 +448,7 @@ function loadManifest(ctx: Ctx, id: string): { manifest: Manifest; dir: string }
  * Puts the files of one change back. A file changed since then is left alone and named. The undo is a
  * change itself, so it can be undone, and it also finishes a change that a crash cut short.
  */
-export function fileUndo(ctx: Ctx, input: { change_id: string }): ChangeResult {
+export function fileUndo(ctx: Ctx, input: { change_id: string; op_id?: string; work_id?: string }): ChangeResult {
   const { manifest, dir } = loadManifest(ctx, input.change_id);
   const kept: string[] = [];
   return commit(ctx, {

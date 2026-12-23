@@ -81,6 +81,31 @@ test("reminders land on the right day at 23:30 and just after midnight", () => {
   const later = agendaGet(ctx);
   assert.deepEqual([later.today, later.overdue], [[], []], "a past reminder is not an overdue commitment");
   assert.match(later.text, /1 lời nhắc đã qua giờ/);
+  assert.equal(later.nhac_qua_gio[0]!.title, "xem lại");
+});
+
+test("review includes stale or missing steps on visible work in progress, oldest first", () => {
+  const ctx = makeCtx({ client: PHONE });
+  const doing = { status: "dang_lam", next_step: "Kiểm tra" };
+  work(ctx, "three", doing);
+  work(ctx, "old", { ...doing, updated_at: "2026-12-19T00:00:00Z" });
+  work(ctx, "hidden", { ...doing, next_step: null, label: "khach_hang" });
+  work(ctx, "waiting", { status: "dang_cho" });
+  for (let i = 0; i < 8; i++) work(ctx, "step" + i, { ...doing, next_step: " " });
+  assert.deepEqual(ids(agendaGet(ctx).can_ra_soat), ["old", "step0", "step1", "step2", "step3"]);
+});
+
+test("the ten most recent unhandled reminders include earlier days", () => {
+  const ctx = makeCtx();
+  for (let i = 0; i < 13; i++) {
+    const at = new Date(ctx.now() - i * 86_400_000 - 1000).toISOString();
+    ctx.db.prepare("INSERT INTO reminder(id,text,remind_at,status,created_at) VALUES(?,?,?,?,?)")
+      .run("r" + i, "test", at, i === 1 ? "huy" : "da_nho", AT);
+  }
+  const a = agendaGet(ctx);
+  assert.deepEqual(ids(a.today), ["r0"]);
+  assert.deepEqual(ids(a.nhac_qua_gio), ["r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"]);
+  assert.equal(a.omitted_count, 2);
 });
 
 test("need_you holds three, in order, and counts the rest", () => {
@@ -146,7 +171,9 @@ test("project state keeps committed, observed and confidence apart", () => {
   assert.doesNotMatch(a.text, /%|trễ/);
 
   const phone = agendaGet(as(ctx, PHONE));
-  assert.equal(phone.projects[0]!.confidence, "đã đọc git");
+  assert.deepEqual(phone.projects[0]!.observed, []);
+  assert.match(phone.xem_git!, /git_changes/);
+  assert.deepEqual(agendaGet(ctx).projects[0]!.observed, []);
 
   const one = agendaGet(ctx, { project: "muc may" });
   assert.deepEqual(one.projects.map((p) => p.name), ["MucMay"]);
@@ -157,7 +184,7 @@ test("repositories beyond the time budget are skipped and reported", (t) => {
   projectSave(ctx, { name: "A", sources: [{ kind: "repo", path: join(tmp, "one") }, { kind: "repo", path: join(tmp, "two") }] });
   let clock = 0;
   t.mock.method(performance, "now", () => (clock += 5000)); // every look at the clock is 5 s later
-  const a = agendaGet(ctx);
+  const a = agendaGet(ctx, {}, 4000);
   assert.deepEqual(a.projects[0]!.observed.map((o) => o.why), ["Bỏ qua để trả lời nhanh.", "Bỏ qua để trả lời nhanh."]);
   assert.equal(a.projects[0]!.confidence, "chưa xác minh");
   assert.equal(a.omitted_count, 2);

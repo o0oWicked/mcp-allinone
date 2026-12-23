@@ -1,6 +1,6 @@
 // Consistent copies of the database, a check that a copy can be restored, and retention.
 import { randomBytes } from "node:crypto";
-import { closeSync, copyFileSync, type Dirent, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, type Dirent, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +26,7 @@ export function backup(db: DatabaseSync, dir: string, now: number): { path: stri
   let tmp: string | undefined;
   try {
     mkdirSync(dir, { recursive: true });
+    if (!statSync(dir).isDirectory()) throw new Error("Đường dẫn sao lưu không phải thư mục");
     let path = join(dir, `aio-${stamp(now)}.db`);
     for (let n = 2; existsSync(path); n++) path = join(dir, `aio-${stamp(now)}-${n}.db`);
     tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
@@ -114,26 +115,47 @@ export function checkBackup(path: string): { ok: boolean; why: string; counts: R
   }
 }
 
-/**
- * Keeps the `keep` newest copies plus the newest one that passes checkBackup. When none passes,
- * deletes nothing: an old broken copy may still be the only thing left to recover from.
- */
-export function pruneBackups(dir: string, keep: number): { removed: string[]; kept: string[] } {
-  if (!Number.isInteger(keep) || keep < 0) throw new AioError("INVALID", "Số bản sao lưu cần giữ phải là số nguyên không âm.");
+function copyNames(dir: string): string[] {
   let found: Dirent[];
   try {
+    if (!statSync(dir).isDirectory()) return [];
     found = readdirSync(dir, { withFileTypes: true });
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { removed: [], kept: [] };
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new AioError("INVALID", `Không đọc được thư mục sao lưu ${dir}. Kiểm tra quyền.`);
   }
-  const names = found
+  return found
     .flatMap((e) => {
       const m = e.isFile() ? NAME.exec(e.name) : null;
       return m ? [{ name: e.name, at: m[1]!, n: Number(m[2] ?? 1) }] : [];
     })
     .sort((a, b) => b.at.localeCompare(a.at) || b.n - a.n)
     .map((x) => x.name);
+}
+
+export function lastGoodBackup(dir: string) {
+  for (const [index, name] of copyNames(dir).entries()) {
+    const path = join(dir, name);
+    const s = lstatSync(path, { throwIfNoEntry: false });
+    if (!s?.isFile() || !checkBackup(path).ok) continue;
+    // Copying an old backup back into the folder can give it a fresh modification time.
+    const stamp = NAME.exec(name)![1]!;
+    const created = Date.parse(stamp.replace(/^(....)(..)(..)-(..)(..)(..)$/, "$1-$2-$3T$4:$5:$6+07:00"));
+    return { at: Math.min(s.mtimeMs, Number.isFinite(created) ? created : s.mtimeMs), newest: index === 0 };
+  }
+  return null;
+}
+
+export function saveCopy(db: DatabaseSync, dir: string, now: number) {
+  const made = backup(db, dir, now);
+  const { ok, why } = checkBackup(made.path);
+  return { ...made, ok, why, removed: ok ? pruneBackups(dir, 14).removed.length : 0 };
+}
+
+/** Keep the newest good copy even when it falls outside the retention window. */
+export function pruneBackups(dir: string, keep: number): { removed: string[]; kept: string[] } {
+  if (!Number.isInteger(keep) || keep < 0) throw new AioError("INVALID", "Số bản sao lưu cần giữ phải là số nguyên không âm.");
+  const names = copyNames(dir);
 
   const good = names.find((name) => checkBackup(join(dir, name)).ok);
   if (!good) return { removed: [], kept: names };

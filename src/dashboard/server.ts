@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { openDb, sha256 } from "../core/db.ts";
+import { startUpkeep } from "../core/upkeep.ts";
 import { AioError, type ErrorCode } from "../core/errors.ts";
 import { ROUTES, type Console } from "./api.ts";
 import { defaultEnv, type ClaudeRunner } from "./attach.ts";
@@ -187,10 +188,12 @@ export async function startDashboard(home: string, options: Options = {}): Promi
   port = typeof address === "object" && address ? address.port : wanted;
   url = `http://127.0.0.1:${port}/#t=${token}`;
   app = { home: root, db: openDb(join(root, "data", "aio.db")), now: Date.now, attach: env };
+  const stop = startUpkeep(app.db);
 
   let closing: Promise<void> | undefined;
   const close = () => closing ??= new Promise<void>((done) => {
     clearTimeout(idle);
+    stop();
     server.close(() => {
       app!.db.close();
       rmSync(linkFile, { force: true });

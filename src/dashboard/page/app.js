@@ -198,7 +198,7 @@ async function todayPage() {
   const select = h("select", { value: range, onchange: (e) => { range = e.target.value; show(); } },
     h("option", { value: "hom_nay", text: "Hôm nay" }), h("option", { value: "tuan_nay", text: "Tuần này" }), h("option", { value: "tat_ca", text: "Tất cả" }));
   const need = d.need_you.filter((i) => i.kind !== "tri_nho");
-  const nothing = !need.length && !d.overdue.length && !d.today.length && !d.upcoming.length && !d.waiting.length;
+  const nothing = ![need, d.overdue, d.today, d.nhac_qua_gio, d.upcoming, d.waiting, d.can_ra_soat].some(items => items.length);
   const git = (p) => p.observed.length
     ? p.observed.map((r) => h("p", { text: r.ok
       ? `${r.branch ?? "?"}: ${r.dirty_files} mục chưa lưu vào lịch sử, ${r.last_commit_at ? `lần lưu cuối ${day(r.last_commit_at)}` : "chưa có lần lưu nào"}`
@@ -208,6 +208,18 @@ async function todayPage() {
 
   return [
     ...heading("Hôm nay"),
+    h("section", { class: "health", "aria-label": "Hoạt động của AIO" },
+      h("div", { class: "head" },
+        h("strong", { text: "Lần gọi cuối · Lỗi trong 24 giờ" }),
+        h("a", { href: "#/sao-luu", text: "Sao lưu" })),
+      h("div", { class: "health-apps" }, d.calls.map(c => h("div", null,
+        h("strong", { text: appName(c.client) }),
+        c.last ? tag(`${c.errors} lỗi`, c.errors ? "warn" : "") : null,
+        meta(c.last ? time(c.last) : "Chưa ghi nhận lời gọi")))),
+      d.backupLate ? note(d.lastBackup
+        ? `Đã hơn 24 giờ chưa có bản sao lưu mới đạt kiểm tra. Bản đạt gần nhất lúc ${time(d.lastBackup)}.`
+        : "Chưa tìm thấy bản sao lưu đạt kiểm tra. Mở mục Sao lưu để kiểm tra lại.", "alert")
+        : meta(`Bản sao lưu đạt kiểm tra gần nhất lúc ${time(d.lastBackup)}.`)),
     d.needsReview ? h("p", { class: "review-link" }, h("a", { href: "#/tri-nho", text: "Có nội dung chờ anh duyệt trong Trí nhớ" })) : null,
     h("h2", { text: "Việc đang làm" }),
     d.active.length ? rows(d.active, (w) => [
@@ -222,8 +234,10 @@ async function todayPage() {
     section("Cần anh", need),
     section("Quá hạn", d.overdue),
     section("Trong ngày", d.today),
+    section("Lời nhắc từ hôm trước", d.nhac_qua_gio),
     section("Sắp tới", d.upcoming),
     section("Đang chờ", d.waiting),
+    section("Cần rà soát", d.can_ra_soat),
     states.length ? [h("h2", { text: "Dự án" }), table("Tình trạng dự án", ["Dự án", "Việc mở", "Quá hạn", "Mã nguồn", "Độ tin"],
       states.map((p) => [p.name, String(p.committed.open), String(p.committed.overdue), git(p), p.confidence === "đã đọc git" ? "Đã kiểm tra" : "Chưa kiểm tra"]))] : null,
     h("h2", { text: `Hộp thư ghi chú chưa xếp (${d.inbox_count})` }),
@@ -969,7 +983,7 @@ async function backupPage() {
   const size = (n) => `${(n / 1024).toLocaleString("vi-VN", { maximumFractionDigits: 0 })} KB`;
 
   return [
-    ...heading("Sao lưu", "AIO tự sao lưu mỗi ngày khi Claude Code hoặc Codex mở, giữ 14 bản mới nhất. Bản sao chứa cả câu anh đã gõ, hãy giữ ở nơi riêng tư."),
+    ...heading("Sao lưu", "AIO kiểm tra khi mở và mỗi giờ khi còn chạy. Nếu đã hơn 24 giờ từ bản đạt gần nhất, AIO sao lưu lại và giữ 14 bản mới nhất. Bản sao chứa cả câu anh đã gõ, hãy giữ ở nơi riêng tư."),
     h("div", { class: "toolbar" },
       button("Sao lưu ngay", act("/api/backups", async (r) => {
         say(r.ok ? "Đã sao lưu và mở thử được." : "Bản sao mới KHÔNG đạt kiểm tra.");

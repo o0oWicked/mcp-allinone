@@ -2,7 +2,7 @@
 import { closeSync, type Dirent, fstatSync, lstatSync, opendirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { erpReasons, realFolder, SECRET_DIRS } from "../core/config.ts";
+import { erpReasons, HEAVY, realFolder, SECRET_DIRS } from "../core/config.ts";
 import { sha256 } from "../core/db.ts";
 import { AioError } from "../core/errors.ts";
 import { cardAt, cardLine, draftPlace, effectiveRights, isLocked, pathway, rightsLine } from "../core/cards.ts";
@@ -31,11 +31,10 @@ const MAX_PDF_CALL_MS = 30_000;
 /** Named apart from text so that search can give them their own size limit. */
 const OFFICE_NAME = /\.(docx|docm|xlsx|xlsm|xls)$/i;
 const PICTURE_NAME = /\.(jpe?g|png|webp|bmp)$/i;
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build"]);
+const PROJECT_DATA = /^(runs|references|data)$/i;
 
 const R_SECRET = "bí mật hoặc người dùng giấu (không đọc, không liệt kê)";
 const R_LINK = "liên kết (không đi theo)";
-const R_SKIPPED_DIR = "thư mục node_modules, .git, dist, build";
 const R_UNREADABLE_TEXT = "file nhị phân hoặc mã hoá không hỗ trợ";
 const R_LARGE = "file lớn hơn 1 MB";
 const R_LOCK = "file tạm của Word/Excel (tên bắt đầu bằng ~$), không có nội dung";
@@ -181,7 +180,7 @@ function fsError(e: unknown, rel: string): AioError {
   if (e instanceof AioError) return e;
   const code = (e as NodeJS.ErrnoException).code ?? "lỗi lạ";
   return code === "ENOENT" || code === "ENOTDIR"
-    ? new AioError("NOT_FOUND", `Không thấy "${rel}". Gọi workspaceInspect để xem thư mục.`)
+    ? new AioError("NOT_FOUND", `Không thấy "${rel}". Gọi workspace_inspect để xem thư mục.`)
     : new AioError("INVALID", `Không mở được "${rel}" (${code}). Kiểm tra quyền đọc hoặc file đang bị khoá.`);
 }
 
@@ -259,7 +258,7 @@ export function readChecked(ws: Workspace, rel: string, maxBytes: number): { dat
     const again = locate(ws, rel);
     const there = statSync(again.real, { bigint: true });
     if (there.dev !== opened.dev || there.ino !== opened.ino) throw outside(rel, "file bị đổi trong lúc đang mở, thử lại");
-    if (!opened.isFile()) throw new AioError("INVALID", `"${rel}" không phải là file. Dùng workspaceInspect để xem thư mục.`);
+    if (!opened.isFile()) throw new AioError("INVALID", `"${rel}" không phải là file. Dùng workspace_inspect để xem thư mục.`);
     // A hard link has no "real path": it could be a second name of a secret or of a file outside the root.
     if (opened.nlink > 1n) throw outside(rel, "file có nhiều liên kết cứng nên không kiểm được nó thật sự nằm ở đâu");
     if (opened.size > BigInt(maxBytes))
@@ -557,7 +556,9 @@ function tally() {
         ...[...counts].map(([reason, n]) => (unknown.has(reason) ? `${reason} (chưa biết còn bao nhiêu, tính là 1)` : `${reason}: ${n}`)),
         ...notes,
       ],
-      ...(limited ? { next: "Thu hẹp path, glob hoặc query (hoặc tăng limit) rồi gọi lại." } : {}),
+      ...(limited ? { next: counts.has(R_TIME) ? "Hết giờ khi quét. Thu hẹp path rồi tìm lại trong từng thư mục."
+        : counts.has(R_ENTRIES) || counts.has(R_BYTES) ? "Thu hẹp path hoặc glob rồi tìm lại."
+        : "Đã đủ kết quả. Tăng limit hoặc thu hẹp phạm vi để xem thêm." } : {}),
     }),
   };
 }
@@ -593,7 +594,7 @@ function kindOf(full: string, e: Dirent): EntryType | null {
 }
 
 /** Visible children of one directory inside the root. Secret names are counted and dropped. */
-function children(ws: Workspace, root: string, segments: string[], left: Tally, limits: Meter): { segments: string[]; type: EntryType }[] {
+function children(ws: Workspace, root: string, segments: string[], left: Tally, limits: Meter, scanning = false): { segments: string[]; type: EntryType }[] {
   const dir = join(root, ...segments);
   const found: Dirent[] = [];
   try {
@@ -611,6 +612,7 @@ function children(ws: Workspace, root: string, segments: string[], left: Tally, 
     return [];
   }
   found.sort((a, b) => (a.name < b.name ? -1 : 1));
+  const project = scanning && found.some(e => /^(package\.json|\.git)$/i.test(e.name));
   const visible: { segments: string[]; type: EntryType }[] = [];
   for (const e of found) {
     const next = [...segments, e.name];
@@ -625,7 +627,9 @@ function children(ws: Workspace, root: string, segments: string[], left: Tally, 
     } catch {
       type = null;
     }
-    if (type) visible.push({ segments: next, type });
+    if (scanning && type === "thu_muc" && (HEAVY.test(e.name) || /^(build|dist)$/i.test(e.name) || (project && PROJECT_DATA.test(e.name)))) {
+      left.skip(`Bỏ qua ${next.join("/")}. Muốn tìm ở đây, chỉ thẳng path vào thư mục này`);
+    } else if (type) visible.push({ segments: next, type });
     else left.skip(R_UNOPENED);
   }
   return visible;
@@ -636,11 +640,10 @@ function* walk(ws: Workspace, root: string, start: string[], left: Tally, limits
   const queue = [start];
   for (let i = 0; i < queue.length && !limits.full(); i++) {
     if (limits.late()) return;
-    for (const child of children(ws, root, queue[i]!, left, limits)) {
+    for (const child of children(ws, root, queue[i]!, left, limits, true)) {
       if (limits.late()) return;
       if (child.type === "lien_ket") left.skip(R_LINK);
       else if (child.type === "tep") yield child.segments;
-      else if (SKIP_DIRS.has(child.segments.at(-1)!.toLowerCase())) left.skip(R_SKIPPED_DIR);
       else queue.push(child.segments);
     }
   }
@@ -796,16 +799,17 @@ function search(ws: Workspace, files: Iterable<string[]>, query: string, limit: 
     }
     const original = toLines(source);
     for (const [i, raw] of toLines(maskSecrets(source)).entries()) {
+      if (i % 256 === 0 && expired()) return matches;
       const line = raw.replace(/\r?\n$/, "").normalize("NFC");
       const hit = needle.exec(line);
       if (!hit) continue;
-      if (matches.length === limit) {
-        left.cut(`Đã đủ ${limit} kết quả, còn kết quả chưa trả`);
-        return matches;
-      }
       const masked = raw !== original[i];
       if (masked) left.info(MASKED_NOTE);
       matches.push({ path, line: i + 1, text: excerpt(line, hit.index), ...(masked ? { masked } : {}) });
+      if (matches.length === limit) {
+        left.cut(`Đã đủ ${limit} kết quả, dừng tìm`);
+        return matches;
+      }
     }
   }
   return matches;
@@ -836,7 +840,7 @@ export function workspaceInspect(ctx: Ctx, input: InspectInput): InspectResult {
   const ws = findWorkspace(ctx, input.workspace);
   if (input.query === "" || input.glob === "") throw new AioError("INVALID", "query và glob không được để trống.");
   const max = input.query === undefined ? 1000 : 500;
-  const limit = input.limit ?? (input.query === undefined ? 200 : 100);
+  const limit = input.limit ?? (input.query === undefined ? 200 : 20);
   if (!Number.isInteger(limit) || limit < 1 || limit > max) throw new AioError("INVALID", `limit phải là số nguyên từ 1 đến ${max}.`);
 
   const rel = input.path ?? "";
@@ -864,26 +868,29 @@ export function workspaceInspect(ctx: Ctx, input: InspectInput): InspectResult {
 
   const matches = globMatcher(input.glob);
   const limits = meter(ctx, left);
-  const wanted = function* (): Generator<string[]> {
-    if (!isDir) {
-      if (matches(segments.at(-1)!)) yield segments;
-      return;
+  const wanted = function* () {
+    const files = isDir ? walk(ws, root, segments, left, limits) : [segments];
+    for (const file of files) {
+      if (!matches(isDir ? file.slice(segments.length).join("/") : file.at(-1)!)) continue;
+      const at = since === null ? 0 : modified(root, file);
+      if (since === null || at >= since) yield { file, at };
     }
-    for (const file of walk(ws, root, segments, left, limits))
-      if (matches(file.slice(segments.length).join("/")) && (since === null || modified(root, file) >= since)) yield file;
   };
 
-  if (input.query !== undefined)
-    return { ...about, matches: search(ws, wanted(), input.query, limit, left, limits.late), ...left.coverage() };
+  // Compare the actual timestamps, including seconds, before limiting or formatting them.
+  const files = since === null ? wanted() : [...wanted()].sort((a, b) => b.at - a.at);
+  if (input.query !== undefined) {
+    function* paths() { for (const { file } of files) yield file; }
+    return { ...about, matches: search(ws, paths(), input.query, limit, left, limits.late), ...left.coverage() };
+  }
 
   const entries: Entry[] = [];
-  for (const file of wanted()) {
+  for (const { file, at } of files) {
     if (entries.length === limit) {
       left.cut(`Đã đủ ${limit} kết quả, còn file chưa trả`);
       break;
     }
-    entries.push({ ...entry(root, file, "tep"), ...(since === null ? {} : { modified: sayTime(modified(root, file)) }) });
+    entries.push({ ...entry(root, file, "tep"), ...(since === null ? {} : { modified: sayTime(at) }) });
   }
-  if (since !== null) entries.sort((a, b) => (b.modified ?? "").localeCompare(a.modified ?? ""));
   return { ...about, entries, ...left.coverage() };
 }

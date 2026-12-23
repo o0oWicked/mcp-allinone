@@ -96,8 +96,11 @@ test("trade hints are optional validated words, never an automatic assignment", 
 
 test("connect guidance is one text for every client and fits what clients keep of it", () => {
   const text = instructions(["- giay: Giấy tờ. Quyền: đọc"]);
-  // Some clients cut server instructions at 2,048 characters; five folders take about 700.
-  assert.ok(instructions([]).length < 1300);
+  const long = instructions(Array(100).fill("Thư mục tiếng Việt"));
+  const rules = long.slice(0, long.indexOf("Thư mục:"));
+  assert.ok(Buffer.byteLength(rules) <= 2048);
+  for (const rule of ["work_update", "work_close", "work_id", "op_id", "bằng chứng", "xem lại", "Bản nháp"])
+    assert.ok(rules.includes(rule), rule);
   for (const term of ["work_open", "duong_di", "workspace_inspect", "git_changes", "agenda_get", "note_capture", "memory_record",
     "loi_di", "work_decide", "nguyên văn", "MCP ERP", "- giay"]) assert.ok(text.includes(term), term);
 });

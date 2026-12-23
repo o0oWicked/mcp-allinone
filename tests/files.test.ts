@@ -385,15 +385,52 @@ test("a scan stops at the time limit and says it is unfinished", () => {
     const r = inspect(f, input);
     assert.ok((r.matches ?? r.entries)!.length < 4);
     assert.match(r.omitted_reason.join(), /quá 2 giây/);
-    assert.ok(r.next);
+    assert.match(r.next!, /Thu hẹp path/);
+    assert.doesNotMatch(r.next!, /limit/);
   }
+});
+
+test("wide scans skip generated and project folders, but exact paths and ordinary data still work", () => {
+  const skipped = [".cache", ".venv", "sub/.next", "sub/__pycache__", "pkg/runs", "pkg/references", "pkg/data", "repo/data"];
+  const f = fixture({ "pkg/package.json": "{}", "repo/.git/HEAD": "ref", "data/n.txt": "yes",
+    ...Object.fromEntries(skipped.map(d => [d + "/n.txt", "yes"])) });
+  for (const input of [{ query: "yes" }, { glob: "*.txt" }]) {
+    const r = inspect(f, input);
+    assert.deepEqual((r.entries ?? r.matches)!.map(e => e.path), ["data/n.txt"]);
+    for (const path of skipped) {
+      assert.ok(r.omitted_reason.join().includes(path));
+      const exact = inspect(f, { ...input, path });
+      assert.equal((exact.entries ?? exact.matches)!.length, 1);
+    }
+  }
+});
+
+test("text search stops at twenty hits without reporting a timeout", () => {
+  const f = fixture({ "a.txt": "hit\n".repeat(25) });
+  const r = inspect(f, { query: "hit" });
+  assert.equal(r.matches!.length, 20);
+  assert.match(r.omitted_reason.join(), /đủ 20 kết quả/);
+  assert.doesNotMatch(r.omitted_reason.join(), /giây/);
+  assert.match(r.next!, /limit/);
+});
+
+test("since sorts all scanned files before limiting, even within one minute", () => {
+  const f = fixture({ "a.txt": "yes", "b.txt": "yes", "c.txt": "yes", "z.txt": "yes", "x.md": "yes" });
+  for (const [i, name] of ["a", "b", "z", "c"].entries()) {
+    const at = new Date(Date.UTC(2025, 0, 1, 0, 0, i));
+    fs.utimesSync(join(f.root, name + ".txt"), at, at);
+  }
+  const input = { glob: "*.txt", since: "2025-01-01", limit: 2 };
+  assert.deepEqual(names(f, input), ["c.txt", "z.txt"]);
+  assert.deepEqual(inspect(f, { ...input, query: "yes" }).matches!.map(m => m.path), ["c.txt", "z.txt"]);
+  assert.deepEqual(inspect(f, { path: "a.txt", query: "yes", since: "2025-01-02" }).matches, []);
 });
 
 test("a search stops at the byte limit and skips big files", () => {
   const mb = `needle\n${"a".repeat(1024 * 1024 - 7)}`;
   const f = fixture(Object.fromEntries(Array.from({ length: 22 }, (_, i) => [`f${String(i).padStart(2, "0")}.txt`, mb])));
   put(f.root, "big.txt", `needle\n${mb}`);
-  const r = inspect(f, { query: "needle" });
+  const r = inspect(f, { query: "needle", limit: 30 });
   assert.equal(r.matches!.length, 20);
   assert.match(r.omitted_reason.join(), /quá 20 MB/);
   assert.match(r.omitted_reason.join(), /lớn hơn 1 MB: 1/);

@@ -31,17 +31,19 @@ function start(ctx: Ctx, cwd?: string) {
     `Mã phiên AIO: ${id}`,
     "Trước khi làm việc, dùng work_open để mở hoặc tiếp tục việc và gửi session_id này khi ghi.",
     "Người dùng chốt điều gì thì ghi ngay bằng work_decide, quote là nguyên văn cả câu.",
+    "Gửi work_id từ work_open khi ghi, chạy hoặc giao việc. Thử lại dùng đúng op_id cũ.",
+    "Trước khi báo kết quả, dùng work_update ghi mốc, bước tiếp và điều đang chờ cùng ngày xem lại, hoặc work_close kèm bằng chứng nếu đã xong.",
   ];
   const folder = cwd && ctx.workspaces.length ? realFolder(cwd) : undefined;
   const here = folder && ctx.workspaces.filter(w => containsPath(w.path, folder)).sort((a, b) => b.path.length - a.path.length)[0];
   if (here) {
     const purpose = [here.chua, here.dung_khi].filter(Boolean).join(" · ") || "chưa mô tả";
-    lines.push(maskSecrets(`Workspace ${here.name} — ${purpose}`).replace(/\s+/gu, " ").slice(0, 240));
+    lines.push(maskSecrets(`Workspace ${here.name} · ${purpose}`).replace(/\s+/gu, " ").slice(0, 240));
   }
   const shown = new Set<string | null>();
   for (const item of items) {
     if (shown.has(item.id)) continue;
-    const line = (item.title + " — " + item.why).replace(/\s+/gu, " ").slice(0, 260);
+    const line = (item.title + " · " + item.why).replace(/\s+/gu, " ").slice(0, 260);
     lines.push("- " + JSON.stringify(line));
     shown.add(item.id);
     if (shown.size === 3) break;

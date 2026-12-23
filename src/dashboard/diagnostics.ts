@@ -1,4 +1,4 @@
-﻿import { AioError } from "../core/errors.ts";
+import { AioError } from "../core/errors.ts";
 
 const fields = new Map(Object.entries({
   ten: "tên", duong_dan: "đường dẫn", quyen: "quyền", nhan: "nhãn", chua: "mô tả",
@@ -50,7 +50,7 @@ export function workspaceError(raw: string, index?: number) {
   const match = raw.match(/^workspaces\.yaml, mục (?:"(.*)"|số (\d+)): (.*)\. Sửa file rồi chạy lại\.$/s);
   const subject = match?.[1] ? `Thư mục “${match[1]}”` : match ? `Mục số ${index === undefined ? match[2] : index + 1}` : "Danh sách thư mục";
   const why = match && explain(match[3]!);
-  return why ? new AioError("INVALID", `${subject} — ${why}.`) :
+  return why ? new AioError("INVALID", `${subject} ${why}.`) :
     new AioError("INVALID", `${subject} có lỗi. Hãy kiểm tra file workspaces.yaml.`, { chi_tiet: raw });
 }
 
@@ -68,6 +68,6 @@ export function mapProblem(name: string, raw: string) {
       key.startsWith("ngan.") ? `ngăn “${key.slice(5)}”` : field(key);
     why = `${label} bị thiếu hoặc không hợp lệ (${key})`;
   }
-  return new AioError("INVALID", `${subject} — ${why ?? "không đọc được quy tắc trong ban-do.yaml"}. AI chỉ được xem thư mục này.`,
+  return new AioError("INVALID", `${subject} có lỗi vì ${why ?? "không đọc được quy tắc trong ban-do.yaml"}. AI chỉ được xem thư mục này.`,
     { chi_tiet: raw });
 }

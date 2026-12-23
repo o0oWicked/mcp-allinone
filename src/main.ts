@@ -1,9 +1,6 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AioError } from "./core/errors.ts";
-import { DAY } from "./core/time.ts";
 import type { Ctx } from "./core/types.ts";
 
 // node:sqlite prints an experimental notice on load, which clients would show as hook or server noise.
@@ -21,22 +18,6 @@ function localArgs(hook: boolean) {
   if ((values.client !== "claude-code" && values.client !== "codex-cli") || (!hook && values.event !== undefined))
     throw new AioError("INVALID", "Chọn --client claude-code hoặc --client codex-cli.");
   return { client: values.client, event: values.event };
-}
-
-const copies = join(home, "data", "backups");
-const KEEP = 14;
-
-/** Copies, proves the copy opens, and only then removes old ones. */
-async function saveCopy(db: DatabaseSync, now: number) {
-  const { backup, checkBackup, pruneBackups } = await import("./core/backup.ts");
-  const copy = backup(db, copies, now);
-  const { ok, why } = checkBackup(copy.path);
-  return { ...copy, ok, why, removed: ok ? pruneBackups(copies, KEEP).removed.length : 0 };
-}
-
-function copiedWithin(ms: number, now: number) {
-  if (!existsSync(copies)) return false;
-  return readdirSync(copies).some(f => /^aio-.*\.db$/.test(f) && now - statSync(join(copies, f)).mtimeMs < ms);
 }
 
 async function run() {
@@ -67,7 +48,8 @@ async function run() {
   if (command === "backup" && !args.length) {
     const db = openDb(path);
     try {
-      const result = await saveCopy(db, now());
+      const { saveCopy } = await import("./core/backup.ts");
+      const result = saveCopy(db, join(home, "data", "backups"), now());
       console.log(JSON.stringify(result));
       if (!result.ok) process.exitCode = 1;
     } finally { db.close(); }
@@ -89,12 +71,6 @@ async function run() {
     const { startStdio } = await import("./server/stdio.ts");
     const ctx = local(client);
     await startStdio(ctx, home);
-    // A client starts this process most days, so no separate scheduler is needed for a daily copy.
-    setTimeout(async () => {
-      if (!ctx.db.isOpen || copiedWithin(DAY, now())) return;
-      try { if (!(await saveCopy(ctx.db, now())).ok) console.error("AIO: bản sao lưu mới không đạt kiểm tra."); }
-      catch (e) { console.error(e instanceof AioError ? e.message : "AIO: không sao lưu được."); }
-    }, 10_000).unref();
     return;
   }
   throw new AioError("INVALID", "Dùng stdio, http, hook, dashboard, projects, backup hoặc check-backup <tệp>. Xem README.md.");

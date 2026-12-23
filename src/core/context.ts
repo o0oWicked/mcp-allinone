@@ -10,7 +10,7 @@ interface Item { section: Section; line: string; compact?: string }
 const statuses: Record<WorkStatus, string> = {
   ung_vien: "ứng viên", mo: "mở", dang_lam: "đang làm", dang_cho: "đang chờ", xong: "xong", huy: "đã hủy",
 };
-const authors = { anh: "anh", ai: "AI, chưa xác nhận là lời anh", nguon: "nguồn" };
+const authors = { anh: "anh", ai: "AI, chưa đối chiếu với lời người dùng", nguon: "nguồn" };
 const kinds = { quyet_dinh: "quyết định", so_thich: "sở thích", bai_hoc: "bài học", su_that: "sự thật", cach_lam: "cách làm" };
 
 // Keep untrusted data on one quoted line, even when it contains Markdown headings.
@@ -67,7 +67,8 @@ function fit(ctx: Ctx, items: Item[], hidden: number, budget: number): { text: s
   }
 }
 
-export function contextGet(ctx: Ctx, input: { work_id: string; section?: Section; budget?: number; include_inactive?: boolean }): { text: string } & Coverage {
+export function contextGet(ctx: Ctx, input: { work_id: string; section?: Section; budget?: number; offset?: number; include_inactive?: boolean }):
+  { text: string; next_offset?: number } & Coverage {
   const { work, criteria } = workGet(ctx, input.work_id);
   const items: Item[] = [];
   const add = (section: Section, line: string) => {
@@ -75,8 +76,45 @@ export function contextGet(ctx: Ctx, input: { work_id: string; section?: Section
   };
   const q = (text: string | null) => quote(ctx, text);
   const when = (t: string | null) => (t ? sayWhen(t, ctx.now()) : "chưa rõ");
-  add("tom_tat", `Việc ${q(work.title)}`);
-  add("tom_tat", `Mục tiêu ${q(work.goal)}`);
+  const budget = Math.max(0, Math.min(input.budget ?? 3000, 12000));
+  const points = ctx.db.prepare(`SELECT body,unsure,created_at FROM checkpoint WHERE work_id=?
+    ORDER BY created_at DESC,rowid DESC LIMIT ?`);
+  const point = (row: Record<string, unknown>, title: string) => `${title} (${when(String(row.created_at))}) ${q(String(row.body))}`
+    + (row.unsure ? ` · Chưa chắc ${q(String(row.unsure))}` : "");
+  if (input.section === "moc") {
+    // Character offset also continues through a single checkpoint larger than the budget.
+    const offset = input.offset ?? 0;
+    let position = 0, text = "";
+    for (const row of points.iterate(work.id, -1)) {
+      const line = (position ? "\n" : "") + "> " + point(row, position ? "Mốc" : "Mốc mới nhất");
+      if (position + line.length > offset) text += line.slice(Math.max(0, offset - position));
+      position += line.length;
+      if (text.length > budget) {
+        let end = budget;
+        if (end > 1 && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+        const next_offset = offset + end;
+        const next = `Đọc tiếp bằng context_get với section=moc, offset=${next_offset}.`;
+        return { text: text.slice(0, end), omitted_count: 1, omitted_reason: [next], next, next_offset };
+      }
+    }
+    return { text, omitted_count: 0, omitted_reason: [] };
+  }
+  // Keep room for all three leading lines and the omission notice in a short handoff.
+  const preview = Math.min(300, Math.max(12, Math.floor((budget - 240) / 4)));
+  const short = (s: string | null) => q(s && s.length > preview ? s.slice(0, preview - 1).toWellFormed() + "…" : s);
+  add("tom_tat", `Trạng thái ${statuses[work.status]} · ${work.id} · revision ${work.revision} · Việc ${input.section ? q(work.title) : short(work.title)}`);
+  if (!input.section) {
+    const latest = points.get(work.id, 1);
+    if (latest) {
+      const line = point(latest, "Mốc mới nhất");
+      add("moc", line.length <= Math.min(800, budget / 3) ? line
+        : `Mốc mới nhất (${when(String(latest.created_at))}) ${short(String(latest.body))} · Xem section=moc.`);
+    }
+  }
+  const value = input.section ? q : short;
+  add("tom_tat", `Bước tiếp ${value(work.next_step)}` + (work.waiting_for ? ` · Đang chờ ${value(work.waiting_for)}` : "")
+    + (work.review_at ? ` · Xem lại ${when(work.review_at)}` : "")
+    + (!input.section && [work.next_step, work.waiting_for].some(s => s && s.length > preview) ? " · Xem section=tom_tat." : ""));
   const memory = !input.section || input.section === "quyet_dinh" || input.section === "tri_nho"
     ? memoriesForWork(ctx, work, input.section, input.include_inactive) : { items: [], omitted_count: 0 };
   const shown = new Set<string>();
@@ -104,23 +142,22 @@ export function contextGet(ctx: Ctx, input: { work_id: string; section?: Section
       shown.add(m.id);
     }
   }
-  add("tom_tat", `Trạng thái ${statuses[work.status]} · Phụ trách ${q(work.holder)} · Bước tiếp ${q(work.next_step)}`
-    + (work.waiting_for ? ` · Đang chờ ${q(work.waiting_for)}` : "")
-    + ` · Hạn ${when(work.due_at)} · Xem lại ${when(work.review_at)}`);
+  const criterion = (c: typeof criteria[number]) => {
+    const state = { dat: c.evidence?.trim() ? "đạt" : "thiếu bằng chứng", truot: "trượt", chua_kiem: "chưa kiểm" }[c.status];
+    add("tieu_chi", `Tiêu chí [${state}] criterion_id=${c.id} ${q(c.text)}` + (c.evidence ? ` · Bằng chứng ${q(c.evidence)}` : ""));
+  };
+  for (const c of criteria) if (c.status !== "dat" || !c.evidence?.trim()) criterion(c);
   const rest: SearchItem[] = [];
   for (const m of memory.items) {
     if (shown.has(m.id)) continue;
     if (m.status === "hieu_luc" && m.kind === "quyet_dinh" && !needsCheck(m)) {
-      add("quyet_dinh", `Quyết định có hiệu lực ${describe(ctx, m, work)}`);
+      const title = m.said_by === "ai" ? "Quyết định AI ghi, chưa đối chiếu với lời người dùng" : "Quyết định có hiệu lực";
+      add("quyet_dinh", `${title} ${describe(ctx, m, work)}`);
     } else rest.push(m);
   }
-  for (const c of criteria) {
-    const state = { dat: "đạt", truot: "trượt", chua_kiem: "chưa kiểm" }[c.status];
-    add("tieu_chi", `Tiêu chí [${state}] ${q(c.text)}` + (c.evidence ? ` · Bằng chứng ${q(c.evidence)}` : ""));
-  }
-  const latest = ctx.db.prepare(`SELECT body,unsure FROM checkpoint WHERE work_id=?
-    ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(work.id);
-  if (latest) add("moc", `Mốc mới nhất ${q(latest.body as string)}${latest.unsure ? ` · Chưa chắc ${q(latest.unsure as string)}` : ""}`);
+  add("tom_tat", `Mục tiêu ${q(work.goal)}`);
+  add("tom_tat", `Phụ trách ${q(work.holder)} · Hạn ${when(work.due_at)}`);
+  for (const c of criteria) if (c.status === "dat" && c.evidence?.trim()) criterion(c);
   const rank = (m: Memory) => m.scope_work ? 0 : m.scope_project ? 1 : m.scope_pack ? 2 : 3;
   for (const m of rest.sort((a, b) => Number(needsCheck(a)) - Number(needsCheck(b)) || rank(a) - rank(b))) {
     const state = m.status === "ung_vien" ? "ứng viên, chưa áp dụng" : m.status !== "hieu_luc" ? "ngừng áp dụng"
@@ -128,7 +165,6 @@ export function contextGet(ctx: Ctx, input: { work_id: string; section?: Section
     const section = m.kind === "quyet_dinh" && m.status === "hieu_luc" ? "quyet_dinh" : "tri_nho";
     add(section, `Trí nhớ (${kinds[m.kind]}, ${state}) ${describe(ctx, m, work)}`);
   }
-  const budget = Math.max(0, Math.min(input.budget ?? 3000, 12000));
   const result = fit(ctx, items, memory.omitted_count, budget);
   if (!input.section || input.section === "tieu_chi") {
     let skipped = 0;

@@ -8,7 +8,13 @@ import { delimiter, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { commandRun, jobCancel, jobGet, workerStart, type Job } from "../src/adapters/run.ts";
-import { environment, jobsRoot, load, output, save } from "../src/core/jobs.ts";
+import { quickChange } from "../src/assistant/change.ts";
+import { fileChange, fileUndo } from "../src/adapters/write.ts";
+import { documentCreate } from "../src/adapters/docgen.ts";
+import { logEvent, newId, sha256 } from "../src/core/db.ts";
+import { projectSave } from "../src/core/project.ts";
+import { workClose, workGet, workOpen } from "../src/core/work.ts";
+import { environment, jobsRoot, load, output, save, unchecked } from "../src/core/jobs.ts";
 import type { Workspace } from "../src/core/types.ts";
 import { birth, capture, executable, invocation, killTree, sandboxConfig, workerArgs } from "../src/jobs/runner.ts";
 import { as, makeCtx, PHONE } from "./helpers.ts";
@@ -178,7 +184,9 @@ test("5: slots, cancel once, PID reuse, lost runner and timeout", async t => {
   record.job.ended_at = null;
   record.pid = 2147483647;
   save(dir(c), record);
+  const saved = readFileSync(join(dir(c), "job.json"), "utf8");
   assert.equal((await jobGet(ctx, { job_id: c.id })).state, "mat_dau");
+  assert.equal(readFileSync(join(dir(c), "job.json"), "utf8"), saved);
   assert.equal((await done(await commandRun(ctx, { ...request, minutes: 0.02 }))).state, "het_gio");
 });
 
@@ -313,4 +321,263 @@ test("3: real Codex sandbox denies outside/shared temp writes, data reads and lo
       cwd: true, outside: false, temp: true, shared: false, data: false, network, readable: [], git: 0,
     });
   }
+});
+
+test("full change history, compact card violations, progress lines and cleaned output", async t => {
+  const { ctx, ws, cmd, dir } = fixture(t);
+  const job = await commandRun(ctx, cmd("0"));
+  const path = join(dir(job), "output.txt");
+  const record = load(dir(job));
+  ws.map = { skill: [], lenh: {}, doc_truoc: [], chi_nguoi_dung: [],
+    the: [{ path: "cam", sua: "khong", vai_tro: "nguon", chua: "Nguồn" }] };
+  record.job.changed_files = [...Array.from({ length: 1226 }, (_, i) => "src/" + i), "cam/cuoi"];
+  save(dir(job), record);
+  writeFileSync(path, "đầu\r\n" + "đang chờ\r".repeat(600) + "xong\r\ncuối");
+  const detail = () => jobGet(ctx, { job_id: job.id });
+  const got = await detail();
+  assert.equal(got.output, "đầu\nxong\ncuối");
+  assert.equal(got.total_lines, 3);
+  writeFileSync(path, "10%\r20%\r100%\r");
+  assert.equal((await detail()).output, "100%");
+  assert.equal(got.changed_count, 1227);
+  assert.equal(got.changed_files!.length, 30);
+  assert.deepEqual(got.changed_folders, [{ folder: "src", count: 1226 }, { folder: "cam", count: 1 }]);
+  assert.deepEqual(got.trai_the, ["cam/cuoi"]);
+  assert.equal(load(dir(job)).job.changed_files!.length, 1227);
+  ws.map.the[0]!.path = "src";
+  assert.equal((await detail()).trai_the_count, 1226);
+  assert.equal((await detail()).trai_the!.length, 30);
+  rmSync(path);
+  assert.equal((await detail()).output, "Kết quả đã được dọn");
+  mkdirSync(path); // Reading this as a file would fail.
+  const list = await jobGet(ctx);
+  assert.ok("jobs" in list && !("output" in list.jobs[0]!));
+  rmSync(path, { recursive: true });
+});
+
+test("damaged records release slots without overwriting files or claiming a stopped process", async t => {
+  const { ctx, ws, cmd } = fixture(t);
+  const ids = [newId("job"), newId("job"), newId("job")];
+  for (const [i, id] of ids.entries()) {
+    logEvent(ctx, "commandRun", id, "start", { workspace: ws.name, label: ws.label });
+    const folder = join(jobsRoot(ctx), id);
+    mkdirSync(folder, { recursive: true });
+    if (i) writeFileSync(join(folder, "job.json"), i === 1 ? "{broken" : '{"job":{}}');
+    if (i === 1) writeFileSync(join(folder, "output.txt"), "còn lại");
+    if (i === 2) mkdirSync(join(folder, "output.txt"));
+  }
+  assert.equal((await commandRun(ctx, cmd("0"))).state, "xong");
+  const list = await jobGet(ctx);
+  assert.ok("jobs" in list && list.jobs.filter(j => j.state === "mat_dau").length === 3);
+  for (const job_id of ids) {
+    const j = await jobGet(ctx, { job_id });
+    assert.equal(j.state, "mat_dau");
+    assert.match(j.note!, /chưa biết tiến trình còn chạy hay không/);
+    assert.equal(j.output, job_id === ids[1] ? "còn lại" : "");
+    assert.equal(ctx.db.prepare("SELECT count(*) n FROM event WHERE object_id=? AND action='end'").get(job_id)?.n, 1);
+    assert.ok(!existsSync(join(jobsRoot(ctx), job_id, "cancel")));
+  }
+  assert.equal(readFileSync(join(jobsRoot(ctx), ids[1]!, "job.json"), "utf8"), "{broken");
+});
+
+test("session linkage stays inside the original op, including file, document and job replays", async t => {
+  const { ctx, cmd, ws, base, done } = fixture(t);
+  const other = as(ctx, { ...ctx.client, sessionId: "s2" });
+  const folder = join(base, "other");
+  mkdirSync(folder);
+  ctx.workspaces.push({ ...ws, path: folder, name: "other" });
+  const work_id = workOpen(ctx, { title: "Một", goal: "Thử", workspace: ws.name }).work.id;
+  const second = workOpen(other, { title: "Hai", goal: "Thử", workspace: "other" }).work.id;
+  const changes = (path: string, workspace = ws.name) => [{ workspace, path, action: "tao" as const, text: "OK" }];
+  assert.equal(fileChange(other, { changes: changes("hai", "other") }).work_id, second);
+  assert.equal(fileChange(ctx, { changes: changes("khac", "other") }).work_id, null);
+  assert.equal(fileChange(as(ctx, PHONE), { changes: changes("no-session") }).work_id, null);
+  const file = { changes: changes("mot"), op_id: "file" };
+  const doc = { workspace: ws.name, path: "in.docx", op_id: "doc", content: { kind: "word" as const, markdown: "Bản in" } };
+  const run = { ...cmd("0"), op_id: "cmd" };
+  const worker = { workspace: ws.name, task: "Kiểm", op_id: "worker" };
+  const original = fileChange(ctx, file);
+  const printed = documentCreate(ctx, doc);
+  const ran = await commandRun(ctx, run);
+  const sent = await done(await workerStart(ctx, worker));
+  for (const r of [original, printed, ran, sent]) assert.equal(r.work_id, work_id);
+  workOpen(ctx, { work_id: second, workspace: ws.name });
+  assert.equal(fileChange(ctx, { changes: changes("mo-ho") }).work_id, null);
+  workClose(ctx, { work_id, outcome: "huy", summary: "Dừng", expected_revision: 1 });
+  assert.equal(fileChange(ctx, { changes: changes("tiep") }).work_id, second);
+  assert.deepEqual(fileChange(ctx, file), original);
+  assert.deepEqual(documentCreate(ctx, doc), printed);
+  assert.equal((await commandRun(ctx, run)).work_id, work_id);
+  assert.equal((await workerStart(ctx, worker)).work_id, work_id);
+});
+
+function checkFixture(t: TestContext) {
+  const { ctx, ws, dir } = fixture(t);
+  const work_id = workOpen(ctx, { title: "Thử", goal: "Kiểm" }).work.id;
+  ws.map = { skill: [], lenh: { thu: "node -v" }, doc_truoc: [], chi_nguoi_dung: [],
+    the: [{ path: "src", sua: "thang", vai_tro: "ma_nguon", chua: "Mã", xong_chay: ["thu"] }] };
+  function run(path: string, name: string | null, changed_files: string[] = [], state: Job["state"] = "xong") {
+    const id = newId("job"), at = new Date(++ctx.clock.t).toISOString();
+    const job: Job = { id, work_id, path, workspace: ws.name, label: ws.label, kind: "lenh", title: "Thử",
+      state, changed_files, started_at: at, ended_at: state === "dang_chay" ? null : at,
+      exit_code: 0, output: "", total_lines: 0, note: null };
+    logEvent(ctx, "commandRun", id, "start", { workspace: ws.name, label: ws.label, work_id, path, name });
+    mkdirSync(dir(job), { recursive: true });
+    save(dir(job), { job, pid: null });
+    if (state === "dang_chay") writeFileSync(join(dir(job), "live"), "");
+    return job;
+  }
+  const edit = (path: string) => logEvent(ctx, "file_change", work_id, "ghi", { files: [{ workspace: ws.name, path }] });
+  return { ctx, ws, dir, work_id, run, edit, left: () => unchecked(ctx, work_id) };
+}
+
+test("W21 1: repeated CR before LF preserves lines and bare CR replaces progress", t => {
+  const { ctx, dir, run } = checkFixture(t);
+  const job = run(".", null);
+  writeFileSync(join(dir(job), "output.txt"), "abc\r\r\nxyz\r\r\n10%\r20%\r100%");
+  assert.equal(output(ctx, job, {}).output, "abc\nxyz\n100%");
+});
+
+test("W21 2: argv changes invalidate a pass, named commands do not", t => {
+  const { run, edit, left } = checkFixture(t);
+  edit("src/a");
+  run("src", "thu", ["a"]);
+  assert.deepEqual(left(), []);
+  run("src", null, ["a"]);
+  assert.deepEqual(left(), ["thu (demo): chưa chạy"]);
+  run("src", "thu");
+  assert.deepEqual(left(), []);
+});
+
+test("W21 2: unresolved commands matter only with mapped checks", t => {
+  const { ws, run, left, dir } = checkFixture(t);
+  const active = run(".", null, [], "dang_chay");
+  run(".", null, [], "mat_dau");
+  assert.equal(left().length, 2);
+  ws.map!.the = [];
+  assert.deepEqual(left(), []);
+  rmSync(join(dir(active), "live"));
+});
+
+test("W21 3: hidden and broken maps share one warning, removed folders are ignored", t => {
+  const { ctx, ws, edit, run, work_id } = checkFixture(t);
+  run("src", null, ["a"]);
+  ws.label = "khach_hang";
+  const phone = as(ctx, PHONE);
+  const warning = ["Có phần chưa kiểm được từ ứng dụng này"];
+  assert.deepEqual(unchecked(phone, work_id), warning);
+  ctx.workspaces.length = 0;
+  assert.deepEqual(unchecked(phone, work_id), []);
+  ctx.workspaces.push(ws);
+  ws.name = "other";
+  ws.label = "noi_bo";
+  ws.mapError = "hỏng";
+  delete ws.map;
+  edit("src/a");
+  edit("src/b");
+  assert.deepEqual(unchecked(phone, work_id), warning);
+  ctx.workspaces.push({ ...ws, name: "demo", label: "khach_hang" });
+  assert.deepEqual(unchecked(phone, work_id), warning);
+  const close = { work_id, expected_revision: 1, outcome: "xong" as const, summary: "Đủ" };
+  assert.throws(() => workClose(phone, close), { code: "BAD_TRANSITION" });
+  assert.equal(workClose(phone, { ...close, unchecked_reason: "Đã kiểm riêng" }).work.status, "xong");
+});
+
+test("W21 7: check directory follows the card or a parent of each edited file", t => {
+  const { ws, edit, run, left } = checkFixture(t);
+  edit("src/sub/a");
+  run(".", "thu");
+  run("src/sub", "thu");
+  assert.equal(left().length, 1);
+  run("src", "thu");
+  assert.deepEqual(left(), []);
+  ws.map!.the[0]!.path = "";
+  edit("src/sub/a");
+  edit("src2/b");
+  run("src", "thu");
+  assert.equal(left().length, 1);
+  run("src2", "thu");
+  assert.deepEqual(left(), []);
+  edit("src/sub/a");
+  run("other", "thu");
+  assert.equal(left().length, 1);
+  run(".", "thu");
+  assert.deepEqual(left(), []);
+});
+
+test("completion checks use work, workspace, command, edit order, worker finish and real exit status", async t => {
+  const { ctx, base, ws, dir, done } = fixture(t);
+  ws.map = { skill: [], lenh: { thu: "node -v" }, doc_truoc: [], chi_nguoi_dung: [],
+    the: [{ path: ".", sua: "thang", vai_tro: "ma_nguon", chua: "Mã", xong_chay: ["thu"] }] };
+  const other = { ...ws, path: join(base, "other"), name: "other" };
+  mkdirSync(other.path);
+  ctx.workspaces.push(other);
+  const work_id = workOpen(ctx, { title: "Một", goal: "Thử" }).work.id;
+  const second = workOpen(ctx, { title: "Hai", goal: "Thử" }).work.id;
+  const check = (workspace = ws.name, id = work_id) => commandRun(ctx, { workspace, work_id: id, name: "thu" });
+  const close = { work_id, outcome: "xong" as const, expected_revision: 1, summary: "Đủ" };
+  const left = () => unchecked(ctx, work_id);
+  const before = await check();
+  for (const w of [ws, other]) writeFileSync(join(w.path, "test.txt"), "cũ");
+  const edit = fileChange(ctx, { work_id, changes: [ws, other].map(w => ({
+    workspace: w.name, action: "thay", text: "mới", path: "test.txt", expected_hash: sha256("cũ") })) });
+  assert.equal(left().length, 2);
+  await check(ws.name, second);
+  assert.equal(left().length, 2);
+  const pass = await check();
+  assert.deepEqual(left(), ["thu (other): chưa chạy"]);
+  await check(other.name);
+  assert.deepEqual(left(), []);
+  const record = load(dir(pass));
+  for (const [state, code, message] of [["loi", 1, "chạy lỗi"], ["da_huy", 0, "đã hủy"], ["xong", 1, "chạy lỗi"],
+    ["dang_chay", null, "đang chạy"]] as const) {
+    Object.assign(record.job, { state, exit_code: code, ended_at: state === "dang_chay" ? null : pass.ended_at });
+    writeFileSync(join(dir(pass), "live"), "");
+    save(dir(pass), { job: record.job, pid: process.pid });
+    assert.deepEqual(left(), ["thu (demo): " + message]);
+    assert.throws(() => workClose(ctx, close), { code: "BAD_TRANSITION", message: /unchecked_reason/ });
+    assert.equal(workGet(ctx, work_id).work.status, "mo");
+  }
+  rmSync(join(dir(pass), "job.json"));
+  assert.match(left().join(), /mất dấu/);
+  assert.throws(() => workClose(ctx, close), { code: "BAD_TRANSITION" });
+  await check();
+  assert.deepEqual(left(), []);
+  fileUndo(ctx, { change_id: edit.change_id });
+  assert.equal(left().length, 2);
+  await check(other.name);
+  const worker = await done(await workerStart(ctx, { workspace: ws.name, task: "Kiểm", work_id }));
+  assert.ok(worker.changed_count);
+  await check(); // Clock still frozen before the worker finished.
+  assert.deepEqual(left(), ["thu (demo): chưa chạy"]);
+  ctx.clock.t = Date.parse(worker.ended_at!) + 1;
+  await check();
+  assert.deepEqual(left(), []);
+  assert.equal(workClose(ctx, close).work.status, "xong");
+  assert.equal(before.exit_code, 0);
+  const note = fileChange(ctx, { work_id: second, changes: [{ workspace: ws.name, action: "tao", text: "b", path: "b" }] });
+  const quick = quickChange(ctx, { target_id: second, raw: "Xong rồi", action: "xong" });
+  assert.match(quick.readback, /thu .*chưa chạy/);
+  quickChange(ctx, { target_id: quick.change_id!, raw: "Sửa lại", action: "hoan_tac" });
+  const reason = "Không chạy được trong AIO";
+  workClose(ctx, { ...close, work_id: second, expected_revision: workGet(ctx, second).work.revision, unchecked_reason: reason });
+  const event = ctx.db.prepare("SELECT detail FROM event WHERE object_id=? AND tool='workClose'").get(note.work_id!);
+  assert.equal(JSON.parse(String(event?.detail)).unchecked_reason, reason);
+  const point = ctx.db.prepare("SELECT body FROM checkpoint WHERE work_id=? ORDER BY rowid DESC LIMIT 1").get(second);
+  assert.ok(String(point?.body).includes(reason));
+});
+
+test("a project source is evidence, a hidden work or multiple active works are not", t => {
+  const { ctx, ws } = fixture(t);
+  const project_id = projectSave(ctx, { name: "Bản in", sources: [{ kind: "folder", path: ws.path }] }).project.id;
+  const id = workOpen(ctx, { title: "In thử", goal: "So màu", project_id }).work.id;
+  const put = (client: typeof ctx.client, path: string) => fileChange(as(ctx, client),
+    { changes: [{ workspace: ws.name, path, action: "tao", text: "a" }] }).work_id;
+  assert.equal(put(ctx.client, "co.txt"), id);
+  assert.equal(put({ ...ctx.client, name: "chatgpt" }, "sai.txt"), null);
+  projectSave(ctx, { project_id, expected_revision: 1, label: "khach_hang" });
+  const lower = { ...ctx.client, maxLabel: "noi_bo" as const };
+  assert.equal(put(lower, "an.txt"), null);
+  workOpen(ctx, { title: "In tiếp", goal: "Thử lần hai", workspace: ws.name });
+  assert.equal(put(lower, "nhieu.txt"), null);
 });

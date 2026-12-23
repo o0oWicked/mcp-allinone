@@ -11,3 +11,5 @@ description: Đổi khuôn dữ liệu, schema hoặc hợp đồng giữa các 
 5. Viết một file quyết định mới theo mẫu: bối cảnh, quyết định, phương án đã bỏ, hệ quả, cách lùi lại. Ghi trạng thái là đề xuất cho tới khi người dùng chốt.
 6. Chạy đủ lệnh kiểm trong thẻ. Đọc lại git_changes với dang_sua để chắc file máy sinh chỉ đổi phần mong đợi.
 7. Người dùng chốt thì ghi work_decide kèm nguyên văn, rồi mới đổi trạng thái file quyết định.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

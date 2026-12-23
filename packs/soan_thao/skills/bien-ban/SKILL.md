@@ -24,4 +24,6 @@ description: Soạn biên bản họp hoặc nghiệm thu khi người dùng cun
 1. So lại tên, chức danh, ngày giờ, đơn vị đo, tổng số và từng kết luận với nguồn. Nếu hai nguồn mâu thuẫn, nêu chênh lệch để người dùng xác nhận.
 2. Rà dữ liệu sót từ mẫu, ô trống, phụ lục và người chịu trách nhiệm. Báo riêng các điểm chờ xác nhận khi giao bản thảo.
 3. Tạo file bằng document_create vào ngăn đang làm. Người dùng nói chốt thì mới chuyển sang ngăn kết quả (`ket_qua`). Giữ nguyên file mẫu.
-4. Nếu dùng AIO, ghi tiến độ, đường dẫn bản đã lưu và việc còn chờ bằng `work_update`. Ghi điều người dùng đã chốt bằng `work_decide`. Chỉ dùng `memory_record` cho quy ước cần nhớ lâu. Không chép toàn văn biên bản vào sổ.
+4. Ghi đường dẫn bản đã lưu vào sổ, ghi điều người dùng đã chốt bằng `work_decide`. Chỉ dùng `memory_record` cho quy ước cần nhớ lâu. Không chép toàn văn biên bản vào sổ.
+
+Trước khi báo kết quả, dùng work_update ghi mốc và bước tiếp hiện tại nếu còn làm. Chờ người dùng thì ghi điều đang chờ và ngày xem lại. Bản nháp chưa được duyệt. Đạt mục tiêu thì dùng work_close kèm bằng chứng.

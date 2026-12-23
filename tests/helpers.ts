@@ -13,4 +13,4 @@ export const as = <C extends Ctx>(ctx: C, client: ClientInfo): C => ({ ...ctx, c
 /** Every client gets these, whatever it runs on. */
 export const TOOLS = ["work_open", "work_search", "work_update", "work_decide", "work_close", "context_get", "agenda_get", "note_capture", "quick_change",
   "memory_search", "memory_record", "workspace_inspect", "file_read", "git_changes", "file_change", "document_create",
-  "command_run", "worker_start", "job_manage", "skill_get"];
+  "command_run", "worker_start", "job_get", "job_cancel", "skill_get"];

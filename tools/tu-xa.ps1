@@ -59,25 +59,90 @@ function Start-Part([string]$name) {
   }
 }
 
+function Test-NodeReady {
+  # A request without Access credentials would create a false 401 every time.
+  $client = New-Object Net.Sockets.TcpClient
+  try {
+    $port = if ($env:AIO_HTTP_PORT) { [int]$env:AIO_HTTP_PORT } else { 47831 }
+    return $client.ConnectAsync('127.0.0.1', $port).Wait(2000) -and $client.Connected
+  } catch { return $false } finally { $client.Dispose() }
+}
+
+function Test-TunnelReady {
+  try {
+    $r = Invoke-WebRequest 'http://127.0.0.1:47833/ready' -UseBasicParsing -TimeoutSec 3
+    return $r.StatusCode -eq 200
+  } catch { return $false }
+}
+
+# Times in seconds. A sleeping PC or a brief network change is not a reason to kill a healthy child.
+function Update-PartState([hashtable]$state, [long]$now, [bool]$running, [bool]$ready, [bool]$tunnel) {
+  $status = if (-not $running) { 'stopped' } elseif ($ready) { 'ready' } else { 'waiting' }
+  $changed = $state.status -ne $status
+  if ($changed) { $state.status = $status; $state.since = $now }
+  if ($status -eq 'ready') {
+    $state.retry = 0
+    if ($now - $state.since -ge 60) { $state.delay = 5 }
+  } elseif ($status -eq 'stopped' -or ($tunnel -and $now - $state.since -ge 90)) {
+    if (-not $state.retry) { $state.retry = $now + $state.delay }
+  }
+  $restart = $state.retry -gt 0 -and $now -ge $state.retry
+  if ($restart) {
+    $state.retry = 0
+    $state.delay = [Math]::Min(120, 2 * $state.delay)
+    $state.since = $now
+  }
+  return @{ changed = $changed; restart = $restart }
+}
+
 try {
   Write-Host 'AIO cho ChatGPT và Gemini đang mở. Giữ cửa sổ này. Đóng cửa sổ là hai bên ngắt khỏi AIO, đường ERP không ảnh hưởng.'
-  $ready = $false; $wait = 5
+  $states = @{}
+  foreach ($name in 'AIO', 'Cloudflare') {
+    $states[$name] = @{ delay = 5; retry = 0; check = 0 }
+  }
   while ($true) {
     foreach ($name in 'AIO', 'Cloudflare') {
+      $state = $states[$name]
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
       $p = $children[$name]
-      if ($p -and -not $p.HasExited) { continue }
-      if ($p) {
-        Write-Host "$name vừa dừng, thử lại sau $wait giây." -ForegroundColor Yellow
-        $ready = $false; Start-Sleep $wait; $wait = [Math]::Min($wait * 2, 120)
+      $running = $p -and -not $p.HasExited
+      if ($running -and $now -lt $state.check) { continue }
+      $tunnel = $name -eq 'Cloudflare'
+      $ready = $false
+      if ($running) {
+        $ready = if ($tunnel) { Test-TunnelReady } else { Test-NodeReady }
+        $state.check = $now + 15
       }
-      $children[$name] = Start-Part $name
-      [void]$children[$name].Handle
-    }
-    if (-not $ready) {
+      $action = Update-PartState $state $now $running $ready $tunnel
+      if ($state.retry -and $state.retry -lt $state.check) { $state.check = $state.retry }
+      if ($p -and $action.changed) {
+        if ($ready) {
+          if ($tunnel) { Write-Host "Đã nối tới Cloudflare. Địa chỉ: $($public.dia_chi)" -ForegroundColor Green }
+          else { Write-Host 'Node đã mở cổng AIO trên máy.' -ForegroundColor Green }
+        } elseif (-not $running) {
+          Write-Host "$name vừa dừng, thử lại sau $($state.delay) giây." -ForegroundColor Yellow
+        } else { Write-Host "$name chưa sẵn sàng, đang kiểm tra lại." -ForegroundColor Yellow }
+      }
+      if ($state.started -and -not $action.restart) { continue }
+      $state.started = $true
       try {
-        $r = Invoke-WebRequest 'http://127.0.0.1:47833/ready' -UseBasicParsing -TimeoutSec 3
-        if ($r.StatusCode -eq 200) { $ready = $true; $wait = 5; Write-Host "Đã nối tới Cloudflare. Địa chỉ: $($public.dia_chi)" -ForegroundColor Green }
-      } catch { }
+        if ($running) {
+          if (-not $tunnel) { continue }
+          Write-Host 'Tunnel mất kết nối lâu, đang mở lại đường AIO.' -ForegroundColor Yellow
+          $p.Kill()
+          if (-not $p.WaitForExit(5000)) { continue }
+        }
+        $children[$name] = Start-Part $name
+        [void]$children[$name].Handle
+        if ($p) { $p.Dispose() }
+        $state.status = 'starting'
+        $state.check = 0
+        $state.retry = 0
+      } catch {
+        Write-Host "Chưa mở lại được $name." -ForegroundColor Yellow
+        $state.retry = $now + $state.delay
+      }
     }
     Start-Sleep 2
   }

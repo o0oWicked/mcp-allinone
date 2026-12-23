@@ -328,3 +328,18 @@ test("the console route marks done, asks about criteria and undoes", (t) => {
   assert.throws(() => post({ target_id: work.id, action: "huy" }), code("INVALID"));
   assert.throws(() => post({ target_id: work.id, action: "xong", raw: "x" }), code("INVALID"));
 });
+
+test("quick closure clears the next step and wait, undo restores both", t => {
+  const ctx = makeCtx();
+  t.after(() => ctx.db.close());
+  for (const action of ["xong", "huy"] as const) {
+    const { id } = open(ctx, { next_step: "Gửi bản in" });
+    workUpdate(ctx, { work_id: id, expected_revision: 1, status: "dang_cho", waiting_for: "Duyệt in", review_at: "2027-01-01" });
+    const closed = change(ctx, id, action);
+    assert.equal(row(ctx, "work", id).next_step, null);
+    assert.equal(row(ctx, "work", id).waiting_for, null);
+    change(ctx, closed.change_id!, "hoan_tac");
+    assert.equal(row(ctx, "work", id).next_step, "Gửi bản in");
+    assert.equal(row(ctx, "work", id).waiting_for, "Duyệt in");
+  }
+});
