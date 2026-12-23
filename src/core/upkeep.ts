@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { lastGoodBackup, saveCopy } from "./backup.ts";
@@ -70,6 +71,22 @@ function cleanCalls(dir: string, now: number) {
 }
 
 const hour = 3600_000;
+const checkFiles = new Set(["copy.db", "copy.db-journal", "copy.db-wal", "copy.db-shm"]);
+
+function cleanChecks(root: string, now: number) {
+  for (const name of readdirSync(root)) {
+    if (!/^aio-check-[a-zA-Z0-9]{6}$/.test(name)) continue;
+    try {
+      const dir = join(root, name), info = stat(dir);
+      if (!info?.isDirectory() || now - info.mtimeMs <= hour) continue;
+      const files = readdirSync(dir);
+      if (!files.every(file => checkFiles.has(file) && stat(join(dir, file))?.isFile())) continue;
+      for (const file of files) unlinkSync(join(dir, file));
+      rmdirSync(dir);
+    } catch { /* Missing or in use. Try the other copies. */ }
+  }
+}
+
 const retryAt = new Map<string, number>();
 
 function maintainBackup(db: DatabaseSync, copies: string, now: number) {
@@ -86,7 +103,7 @@ function maintainBackup(db: DatabaseSync, copies: string, now: number) {
   retryAt.set(copies, now + hour);
 }
 
-export function upkeep(db: DatabaseSync, now = Date.now()) {
+export function upkeep(db: DatabaseSync, now = Date.now(), temp = tmpdir()) {
   let lock: DatabaseSync | undefined;
   try {
     const path = db.location();
@@ -100,15 +117,16 @@ export function upkeep(db: DatabaseSync, now = Date.now()) {
     maintainBackup(db, join(dir, "backups"), now);
     try { cleanCalls(join(dir, "calls"), now); } catch { /* Retry next round. */ }
     try { cleanJobs(join(dir, "jobs"), now); } catch { /* Retry next round. */ }
+    try { cleanChecks(temp, now); } catch { /* Retry next round. */ }
   } catch { /* Another process owns the lock, or storage is unavailable. */ }
   finally { try { lock?.close(); } catch { /* Best effort. */ } }
 }
 
-export function startUpkeep(db: DatabaseSync) {
+export function startUpkeep(db: DatabaseSync, temp = tmpdir()) {
   let timer: NodeJS.Timeout | undefined;
   const first = setTimeout(() => {
-    upkeep(db);
-    timer = setInterval(() => upkeep(db), hour).unref();
+    upkeep(db, Date.now(), temp);
+    timer = setInterval(() => upkeep(db, Date.now(), temp), hour).unref();
   }, 3000).unref();
   return () => {
     clearTimeout(first);

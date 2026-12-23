@@ -24,9 +24,55 @@ test("keeps the sentence, records the reminder and reads it back in one line", (
   assert.equal(r.note.status, "da_gan");
   assert.equal(r.reminder!.status, "da_nho");
   assert.equal(r.reminder!.remind_at, "2026-12-24T07:00:00.000Z");
-  assert.equal(r.readback, "Đã ghi. Nhắc 14h thứ Năm, 24/12: xem lại MucMay. Chuông do app trên điện thoại đặt.");
+  assert.equal(r.readback, "Đã ghi. Nhắc 14h thứ Năm, 24/12: xem lại MucMay. AIO không tự đổ chuông.");
   assert.deepEqual(r.questions, []);
   assert.equal(r.work, null);
+});
+
+test("a batch keeps valid times, fills gaps once and undoes every reminder", () => {
+  const ctx = makeCtx();
+  const raw = "mai họp, rà soát, gọi lại";
+  const a = { text: "họp", remind_at: "2026-12-24T08:30" };
+  const b = { text: "rà soát", remind_at: "chiều" };
+  const c = { text: "gọi lại", remind_at: "2026-12-24T08:00" };
+  const first = noteCapture(ctx, { raw, reminders: [a, b, c, a] });
+  assert.deepEqual(first.reminders.map(r => r.text), [a.text, c.text]);
+  assert.deepEqual(first.reminder, first.reminders[0]);
+  assert.match(first.readback, /8h30.*họp.*8h .*gọi lại.*AIO không tự đổ chuông/);
+  assert.equal(first.questions.length, 1);
+  assert.match(first.questions[0]!, /rà soát/);
+  ctx.clock.t += 120_000;
+  const input = { raw, reminders: [a, { ...b, remind_at: "2026-12-24T14:00" }, c] };
+  const fixed = noteCapture(ctx, input);
+  assert.equal(fixed.note.id, first.note.id);
+  assert.equal(fixed.reminders.length, 3);
+  assert.deepEqual(noteCapture(ctx, input).reminders.map(r => r.id), fixed.reminders.map(r => r.id));
+  assert.equal(count(ctx, "reminder"), 3);
+  const undo = { raw: "bỏ", undo_note_id: first.note.id };
+  assert.throws(() => noteCapture(ctx, { ...undo, reminders: [a] }), code("INVALID"));
+  const undone = noteCapture(ctx, undo);
+  assert.deepEqual(undone.reminders.map(r => r.status), ["huy", "huy", "huy"]);
+  assert.deepEqual(noteCapture(ctx, undo).reminders, undone.reminders);
+  for (const r of fixed.reminders) assert.equal(status(ctx, "reminder", r.id), "huy");
+});
+
+test("time hints ask without guessing, unless a date was recorded", () => {
+  const ctx = makeCtx();
+  for (const raw of ["8h30", "14:00", "MAI!", "mốt", "sáng", "chiều", "tối", "thứ hai", "ngày 2/3", "nhắc"]) {
+    const r = noteCapture(ctx, { raw });
+    assert.match(r.readback, /Chưa đặt lời nhắc nào\./);
+    assert.match(r.questions.join(), /muốn.*nhắc.*giờ/i);
+  }
+  for (const raw of ["khuyến mãi", "thương mại", "tôi", "email", "thứctỉnh"]) {
+    const r = noteCapture(ctx, { raw });
+    assert.doesNotMatch(r.readback, /Chưa đặt/);
+    assert.deepEqual(r.questions, []);
+  }
+  for (const key of ["due_at", "review_at"]) {
+    const r = noteCapture(ctx, { raw: "mai " + key, new_work: { title: "việc", said_clearly: true, [key]: "2026-12-24" } });
+    assert.doesNotMatch(r.readback, /Chưa đặt/);
+  }
+  assert.equal(count(ctx, "reminder"), 0);
 });
 
 test("secrets are masked everywhere and events carry no text", () => {

@@ -1,5 +1,18 @@
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { openDb } from "../src/core/db.ts";
 import type { ClientInfo, Ctx, Workspace } from "../src/core/types.ts";
+export function testHomeEnv(home: string) {
+  const temp = mkdtempSync(join(home, "tmp-"));
+  return { AIO_HOME: home, USERPROFILE: home, HOME: home, TEMP: temp, TMP: temp, TMPDIR: temp };
+}
+
+export function removeTestDir(path: string) {
+  // Linear retry delays total 9.9 seconds on Windows.
+  return rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 180 });
+}
+
 /** 2026-12-23 10:00 in Vietnam, a Wednesday. */
 export const T0 = Date.parse("2026-12-23T03:00:00Z");
 export const LOCAL: ClientInfo = { name: "claude-code", sessionId: "s1", maxLabel: "khach_hang" };

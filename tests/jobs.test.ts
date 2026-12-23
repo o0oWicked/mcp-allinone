@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -17,7 +16,7 @@ import { workClose, workGet, workOpen } from "../src/core/work.ts";
 import { environment, jobsRoot, load, output, save, unchecked } from "../src/core/jobs.ts";
 import type { Workspace } from "../src/core/types.ts";
 import { birth, capture, executable, invocation, killTree, sandboxConfig, workerArgs } from "../src/jobs/runner.ts";
-import { as, makeCtx, PHONE } from "./helpers.ts";
+import { as, makeCtx, PHONE, removeTestDir } from "./helpers.ts";
 
 // Test doubles live only under this test's npm prefix. Never dispatch a task to a real model.
 const fakeCodex = String.raw`
@@ -69,7 +68,7 @@ function fixture(t: TestContext, real = false) {
     ctx.db.close();
     for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key];
     Object.assign(process.env, original);
-    await rm(base, { force: true, recursive: true, maxRetries: 6 });
+    await removeTestDir(base);
   });
   const read = (file: string) => JSON.parse(readFileSync(join(cwd, file), "utf8"));
   const dir = (job: Job) => join(jobsRoot(ctx), job.id);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,21 +9,22 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../src/server/tools.ts";
+import { logEvent } from "../src/core/db.ts";
 import { instructions } from "../src/core/skills.ts";
-import { makeCtx, TOOLS } from "./helpers.ts";
+import { makeCtx, removeTestDir, testHomeEnv, TOOLS } from "./helpers.ts";
 
 const main = "src/main.ts";
 
 test("two SDK processes share work, bind verified quotes per client, and keep stdout clean", async t => {
   const home = mkdtempSync(join(tmpdir(), "aio-stdio-"));
   const ctx = makeCtx({ path: join(home, "data", "aio.db") });
-  const env = { AIO_HOME: home };
+  const env = testHomeEnv(home);
   const clients: Client[] = [];
   const errors: Error[] = [];
   t.after(async () => {
     await Promise.all(clients.map(c => c.close()));
     ctx.db.close();
-    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+    await removeTestDir(home);
     assert.deepEqual(errors, []);
   });
   async function connect(name: string) {
@@ -105,6 +106,8 @@ test("public guidance uses registered tool names and keeps job observation read-
   const { tools } = await client.listTools();
   const names = new Set(tools.map(tool => tool.name));
   assert.equal(names.size, 21);
+  assert.doesNotMatch(JSON.stringify([tools, instructions([])]), /job_manage/);
+  assert.match(tools.find(t => t.name === "note_capture")!.description!, /mỗi mốc.*reminders/i);
   for (const tool of tools) {
     const destructive = ["work_update", "work_decide", "work_close", "note_capture", "quick_change", "memory_record",
       "file_change", "command_run", "worker_start", "job_cancel"].includes(tool.name);
@@ -158,7 +161,7 @@ test("log only operational fields, including invalid arguments and both transpor
       const result = await call({ title: raw, goal: raw, op_id: via });
       const text = result.content[0]!;
       assert.ok(text.type === "text" && JSON.parse(text.text).op_id === via);
-      await assert.rejects(client.callTool({ name: "absent", arguments: { raw } }));
+      await assert.rejects(client.callTool({ name: "absent", arguments: { raw } }), /danh sách.*đổi.*tải lại.*đoạn chat mới/i);
     } finally { await client.close(); await server.close(); }
   }
   const dir = join(home, "calls");
@@ -172,6 +175,69 @@ test("log only operational fields, including invalid arguments and both transpor
     assert.deepEqual(rows.map(r => r.ok), [false, true, false]);
     assert.ok(rows.every(r => r.ms >= 0 && r.bytes_in > 0 && r.bytes_out > 0 && r.client === "chatgpt"));
   }
+});
+
+test("old job calls are logged by their original name", async t => {
+  const home = mkdtempSync(join(tmpdir(), "aio-old-"));
+  const ctx = makeCtx({ path: join(home, "aio.db") });
+  const server = createServer(ctx);
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close(); await server.close(); ctx.db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  await server.connect(b);
+  await client.connect(a);
+  const call = async (args: object) => {
+    const r = await client.callTool({ name: "job_manage", arguments: { ...args } }) as CallToolResult;
+    const block = r.content[0]!;
+    assert.ok(block.type === "text");
+    assert.match(block.text, /job_get.*job_cancel/);
+    return JSON.parse(block.text);
+  };
+  assert.deepEqual((await call({ cancel: false, from_line: 1, limit: 2 })).jobs, []);
+  assert.equal((await call({ cancel: true })).code, "INVALID");
+  assert.equal((await call({ cancel: true, job_id: "job_missing" })).code, "NOT_FOUND");
+  const job_id = "job_1234567890";
+  logEvent(ctx, "commandRun", job_id, "start", { label: "noi_bo" });
+  const folder = join(home, "jobs", job_id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "output.txt"), "một\nhai\nba");
+  const page = { job_id, from_line: 2, limit: 1 };
+  assert.equal((await call(page)).output, "hai");
+  assert.equal((await call({ ...page, cancel: true })).output, "một\nhai\nba");
+  const dir = join(home, "calls");
+  const rows = readdirSync(dir).flatMap(p => readFileSync(join(dir, p), "utf8").trim().split("\n"));
+  assert.deepEqual(rows.map(s => JSON.parse(s).tool), Array(5).fill("job_manage"));
+});
+
+test("note batches validate, replay and respect a raised label", async t => {
+  const ctx = makeCtx({ client: { name: "chatgpt", maxLabel: "noi_bo", sessionId: null } });
+  const server = createServer(ctx);
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); ctx.db.close(); });
+  await server.connect(b);
+  await client.connect(a);
+  const call = async (args: object) => {
+    const r = await client.callTool({ name: "note_capture", arguments: { raw: "mai", ...args } }) as CallToolResult;
+    const block = r.content[0]!;
+    assert.ok(block.type === "text");
+    return JSON.parse(block.text);
+  };
+  const reminders = Array.from({ length: 10 }, (_, i) => ({ text: "mục " + i, remind_at: "2026-12-24T08:30" }));
+  assert.equal((await call({ reminders: [...reminders, reminders[0]] })).code, "INVALID");
+  const input = { op_id: "batch", reminders };
+  const first = await call(input);
+  assert.equal(first.reminders.length, 10);
+  assert.deepEqual(await call(input), first);
+  ctx.db.prepare("UPDATE note SET label='khach_hang' WHERE id=?").run(first.note.id);
+  assert.equal((await call(input)).code, "FORBIDDEN");
+  assert.equal((await call({ reminder: reminders[0] })).reminder.text, "mục 0");
+  const partial = await call({ raw: "hai mốc", reminders: [{ text: "gọi lại", remind_at: "" }, reminders[1]] });
+  assert.equal(partial.reminders?.length, 1);
+  assert.match(partial.questions[0], /gọi lại/);
 });
 
 test("only a verified session may infer the work, replay keeps the first binding and the original step", async t => {

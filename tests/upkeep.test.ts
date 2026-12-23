@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,40 +10,72 @@ import { callSummary, logCall } from "../src/core/calls.ts";
 import { openDb } from "../src/core/db.ts";
 import { DAY, vnDay } from "../src/core/time.ts";
 import { startUpkeep, upkeep } from "../src/core/upkeep.ts";
+import { removeTestDir } from "./helpers.ts";
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "aio-upkeep-"));
   const path = join(root, "aio.db"), copies = join(root, "backups");
   const db = openDb(path);
-  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+  t.after(async () => { db.close(); await removeTestDir(root); });
   return { root, path, db, copies, list: () => readdirSync(copies).map(n => join(copies, n)) };
 }
 
+test("W24: chỉ dọn thư mục kiểm sao lưu hợp lệ cũ hơn một giờ", t => {
+  const { db, root } = fixture(t);
+  const now = Date.now() + 2 * 3600_000;
+  const make = (name: string) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "copy.db"), "test");
+    return dir;
+  };
+  const old = make("aio-check-Ab12Cd");
+  for (const suffix of ["journal", "wal", "shm"]) writeFileSync(join(old, "copy.db-" + suffix), "");
+  const fresh = make("aio-check-123456");
+  utimesSync(fresh, new Date(now), new Date(now));
+  const extra = make("aio-check-abcdef");
+  writeFileSync(join(extra, "keep"), "safe");
+  const wrong = make("aio-check-abcdefg");
+  const target = make("target");
+  const link = join(root, "aio-check-ABC123");
+  symlinkSync(target, link, "junction");
+  const nested = make("aio-check-654321");
+  symlinkSync(target, join(nested, "copy.db-wal"), "junction");
+
+  upkeep(db, now, root);
+  assert.ok(!existsSync(old));
+  for (const dir of [fresh, extra, wrong, target, nested])
+    assert.equal(readFileSync(join(dir, "copy.db"), "utf8"), "test");
+  assert.equal(readFileSync(join(extra, "keep"), "utf8"), "safe");
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.ok(lstatSync(join(nested, "copy.db-wal")).isSymbolicLink());
+});
+
 test("W21 8: the first timer does not keep a short process alive", t => {
-  const { path, copies } = fixture(t);
+  const { root, path, copies } = fixture(t);
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { openDb } from "./src/core/db.ts";
     import { startUpkeep } from "./src/core/upkeep.ts";
-    startUpkeep(openDb(process.argv[1]));
-  `, path], { windowsHide: true, timeout: 6000 });
+    startUpkeep(openDb(process.argv[1]), process.argv[2]);
+  `, path, root], { windowsHide: true, timeout: 6000 });
   assert.equal(child.status, 0);
   assert.equal(existsSync(copies), false);
 });
 
 test("W21 4: remove only the failed copy and wait for the next hour", t => {
-  const { db, copies, list } = fixture(t);
+  const { root, db, copies, list } = fixture(t);
   const now = Date.now();
   const old = backup(db, copies, now - 2 * DAY);
   const bad = join(copies, "aio-20000101-000000.db");
   writeFileSync(bad, "broken");
   const errors = t.mock.method(console, "error", () => {});
   db.exec("PRAGMA user_version=99999");
-  upkeep(db, now);
+  upkeep(db, now, root);
   assert.deepEqual(list().sort(), [bad, old.path].sort());
   assert.equal(errors.mock.calls[0]!.arguments[0], "AIO: Bản sao lưu mới không đạt kiểm tra.");
-  upkeep(db, now + 3599_999);
+  upkeep(db, now + 3599_999, root);
   assert.equal(errors.mock.callCount(), 1);
-  upkeep(db, now + 3600_000);
+  upkeep(db, now + 3600_000, root);
   assert.equal(errors.mock.callCount(), 2);
   assert.deepEqual(list().sort(), [bad, old.path].sort());
 });
@@ -58,7 +90,7 @@ test("W21 5: linked data directory allows upkeep without following links inside 
   symlinkSync(outside, join(target, "calls", "2000-01-01.jsonl"), "junction");
   const db = openDb(join(dir, "aio.db"));
   try {
-    upkeep(db);
+    upkeep(db, Date.now(), root);
     assert.ok(lastGoodBackup(join(target, "backups")));
     assert.ok(existsSync(join(target, "calls", "2000-01-01.jsonl")));
   } finally { db.close(); }
@@ -71,10 +103,10 @@ test("three processes start together, then recover an abandoned lock and a damag
     import { upkeep } from "./src/core/upkeep.ts";
     const db = openDb(process.argv[1]);
     process.stdout.write("ready");
-    process.stdin.once("data", () => { upkeep(db); db.close(); });
+    process.stdin.once("data", () => { upkeep(db, Date.now(), process.argv[2]); db.close(); });
   `;
   const children = Array.from({ length: 3 }, () => {
-    const p = spawn(process.execPath, ["--input-type=module", "-e", script, path], { windowsHide: true, timeout: 20_000 });
+    const p = spawn(process.execPath, ["--input-type=module", "-e", script, path, root], { windowsHide: true, timeout: 20_000 });
     const finished = once(p, "close");
     return { p, finished, ready: Promise.race([once(p.stdout, "data"), finished.then(() => assert.fail("early exit"))]) };
   });
@@ -92,19 +124,19 @@ test("three processes start together, then recover an abandoned lock and a damag
   assert.equal(stale.status, 0);
   writeFileSync(list()[0]!, "broken");
   assert.equal(lastGoodBackup(copies), null);
-  upkeep(db);
+  upkeep(db, Date.now(), root);
   assert.equal(list().length, 2);
   assert.ok(lastGoodBackup(copies)?.newest);
   assert.equal(list().filter(f => checkBackup(f).ok).length, 1);
 });
 
 test("periodic checks use verified copies and stop when the server closes", t => {
-  const { db, list, copies } = fixture(t);
+  const { root, db, list, copies } = fixture(t);
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
-  startUpkeep(db)();
+  startUpkeep(db, root)();
   t.mock.timers.tick(3000);
   assert.equal(existsSync(copies), false);
-  const stop = startUpkeep(db);
+  const stop = startUpkeep(db, root);
   t.mock.timers.tick(2999);
   assert.equal(existsSync(copies), false);
   t.mock.timers.tick(1);
@@ -120,15 +152,15 @@ test("periodic checks use verified copies and stop when the server closes", t =>
 });
 
 test("new modification times cannot revive old backups, and a damaged newest copy is replaced", t => {
-  const { db, copies, list } = fixture(t);
+  const { root, db, copies, list } = fixture(t);
   const now = Date.now();
   backup(db, copies, now - 2 * DAY);
-  upkeep(db, now);
+  upkeep(db, now, root);
   assert.equal(list().length, 2);
   const bad = backup(db, copies, now);
   writeFileSync(bad.path, "broken");
   assert.equal(lastGoodBackup(copies)?.newest, false);
-  upkeep(db, now);
+  upkeep(db, now, root);
   assert.equal(list().length, 4);
   assert.equal(lastGoodBackup(copies)?.newest, true);
 });
@@ -158,7 +190,7 @@ test("only finished jobs lose old outputs or temp, without following a junction"
   for (const id of ["loi", "da_huy"]) truncateSync(join(dir(id), "output.txt"), 151 * 1024 * 1024);
   const yesterday = new Date(Date.now() - DAY);
   utimesSync(join(dir("loi"), "output.txt"), yesterday, yesterday);
-  upkeep(db);
+  upkeep(db, Date.now(), root);
   assert.equal(readFileSync(join(outside, "keep"), "utf8"), "safe");
   for (const id of states) {
     assert.equal(existsSync(join(dir(id), "job.json")), id !== "missing");
@@ -185,6 +217,6 @@ test("call summary counts 24 hours, keeps the last call and ignores partial line
   assert.deepEqual([row.calls, row.errors, row.slow], [2, 1, 1]);
   const later = callSummary(path, now + 2 * DAY).find(r => r.client === "gemini")!;
   assert.deepEqual([later.last, later.calls], [row.last, 0]);
-  upkeep(db);
+  upkeep(db, Date.now(), root);
   assert.ok(!existsSync(old) && existsSync(file));
 });

@@ -1,6 +1,6 @@
 /**
  * Quick capture from a chat. The client AI has already read the sentence and passes fields;
- * nothing here parses language. The raw sentence is kept even when the fields are unusable.
+ * word and time hints only prompt a question, never schedule anything. Keep the raw sentence.
  */
 import { indexText, logEvent, mutate, newId } from "../core/db.ts";
 import { AioError } from "../core/errors.ts";
@@ -14,11 +14,16 @@ import type { Ctx, Label, Note, Pack, Project, Reminder, Work } from "../core/ty
 export interface NewWorkInput {
   title: string; goal?: string; next_step?: string; due_at?: string; review_at?: string; said_clearly: boolean;
 }
+interface ReminderInput { text: string; remind_at: string; app?: string }
 export interface NoteInput {
   op_id?: string; raw: string; project?: string; work_id?: string; new_work?: NewWorkInput;
-  reminder?: { text: string; remind_at: string; app?: string }; undo_note_id?: string;
+  reminder?: ReminderInput; reminders?: ReminderInput[]; undo_note_id?: string;
 }
-export interface NoteResult { note: Note; work: Work | null; reminder: Reminder | null; readback: string; questions: string[] }
+export interface NoteResult { note: Note; work: Work | null; reminder: Reminder | null; reminders: Reminder[]; readback: string; questions: string[] }
+
+export function hasTimeHint(raw: string): boolean {
+  return /(?<![\p{L}\p{M}\p{N}_])(?:mai|mốt|sáng|chiều|tối|thứ|nhắc|\d{1,2}(?:h(?:\d{2})?|:\d{2}|\/\d{1,2}))(?![\p{L}\p{M}\p{N}_])/iu.test(raw.normalize("NFC"));
+}
 
 const DEDUPE_MS = 120_000;
 const clean = (s: string | undefined | null): string => maskSecrets(String(s ?? "")).replace(/\s+/g, " ").trim();
@@ -31,7 +36,7 @@ function loadWork(ctx: Ctx, id: string): Work | null {
 const loadNote = (ctx: Ctx, id: string): Note | null =>
   (ctx.db.prepare("SELECT * FROM note WHERE id=?").get(id) as Note | undefined) ?? null;
 const remindersOf = (ctx: Ctx, noteId: string): Reminder[] =>
-  ctx.db.prepare("SELECT * FROM reminder WHERE note_id=? ORDER BY created_at, id").all(noteId) as unknown as Reminder[];
+  ctx.db.prepare("SELECT * FROM reminder WHERE note_id=? ORDER BY rowid").all(noteId) as unknown as Reminder[];
 
 /** A work or note is never less protected than its project, even if its own label lags behind. */
 function effective(ctx: Ctx, row: { label: Label; project_id: string | null }): Label {
@@ -42,7 +47,10 @@ const noteLabel = (ctx: Ctx, note: Note, work: Work | null): Label =>
   maxLabel(effective(ctx, note), work ? effective(ctx, work) : "cong_khai");
 
 export function noteCapture(ctx: Ctx, input: NoteInput): NoteResult {
-  return mutate(ctx, "note_capture", input, () => (input.undo_note_id ? undo(ctx, input) : capture(ctx, input)));
+  const result = mutate(ctx, "note_capture", input, () => (input.undo_note_id ? undo(ctx, input) : capture(ctx, input)));
+  // Older op_log snapshots only contain the singular field.
+  result.reminders ??= result.reminder ? [result.reminder] : [];
+  return result;
 }
 
 /** Same client, same sentence, a moment ago: a retry or an answered question, not a second note. */
@@ -132,25 +140,37 @@ function capture(ctx: Ctx, input: NoteInput): NoteResult {
     }
   }
 
-  let reminder = prior ? remindersOf(ctx, prior.id).find((r) => r.status !== "huy") ?? null : null;
-  let wantedReminder: { text: string; remind_at: string; app: string | null } | null = null;
-  if (input.reminder) {
-    const text = clean(input.reminder.text);
-    let at: string | null = null;
-    if (reminder) {
-      try { at = parseWhen(input.reminder.remind_at); } catch (e) { if (!(e instanceof AioError)) throw e; }
-      if (at !== reminder.remind_at)
-        questions.push(`Lời nhắc trước vẫn giữ ${sayWhen(reminder.remind_at, ctx.now())}; muốn đổi thì hoàn tác ghi chú rồi ghi lại.`);
-    } else {
-      at = when(String(input.reminder.remind_at ?? ""), "Giờ nhắc");
-      if (at && at.length === 10) unsure(`Nhắc lúc mấy giờ ngày ${sayWhen(at, ctx.now())}?`);
-      else if (at && Date.parse(at) <= ctx.now()) unsure(`Giờ nhắc ${sayWhen(at, ctx.now())} đã qua. Nhắc lúc nào?`);
-      else if (!text) unsure("Nhắc về việc gì?");
-      else if (at) wantedReminder = { text, remind_at: at, app: clean(input.reminder.app) || null };
+  const reminders = prior ? remindersOf(ctx, prior.id).filter(r => r.status !== "huy") : [];
+  const existing = reminders.length;
+  const requested = input.reminder ? [input.reminder, ...(input.reminders ?? [])] : input.reminders ?? [];
+  if (requested.length > 10) throw new AioError("INVALID", "Mỗi lần gửi tối đa 10 lời nhắc.");
+  for (const [i, item] of requested.entries()) {
+    const text = clean(item.text);
+    const what = `Lời nhắc ${i + 1}${text ? ` “${text.slice(0, 80)}”` : ""}`;
+    const first = reminders[0];
+    if (i === 0 && input.reminder && first) {
+      let at: string | null = null;
+      try { at = parseWhen(item.remind_at); } catch (e) { if (!(e instanceof AioError)) throw e; }
+      if (at !== first.remind_at)
+        questions.push(`Lời nhắc trước vẫn giữ ${sayWhen(first.remind_at, ctx.now())}. Muốn đổi thì hoàn tác ghi chú rồi ghi lại.`);
+      continue;
     }
+    if (!item.remind_at?.trim()) {
+      unsure(`${what} cần nhắc ngày nào, lúc mấy giờ?`);
+      continue;
+    }
+    const at = when(item.remind_at, what);
+    if (!at || reminders.some(r => r.text === text && r.remind_at === at)) continue;
+    if (at.length === 10) unsure(`${what} ngày ${sayWhen(at, ctx.now())} cần nhắc lúc mấy giờ?`);
+    else if (Date.parse(at) <= ctx.now()) unsure(`${what} đã qua giờ ${sayWhen(at, ctx.now())}. Nhắc lúc nào?`);
+    else if (!text) unsure(`${what} lúc ${sayWhen(at, ctx.now())} cần nhắc về việc gì?`);
+    else reminders.push({
+      id: newId("rem"), work_id: work?.id ?? null, note_id: noteId, text, remind_at: at,
+      app: clean(item.app) || null, status: "da_nho", created_at: iso(ctx.now()),
+    });
   }
 
-  const changed = !prior || created || attached || !!wantedReminder || (project?.id ?? null) !== prior.project_id;
+  const changed = !prior || created || attached || reminders.length > existing || (project?.id ?? null) !== prior.project_id;
   const computed: Note["status"] = doubt ? "hop_thu" : work || project ? "da_gan" : "hop_thu";
   const note: Note = {
     id: noteId, raw, client: ctx.client.name, work_id: work?.id ?? null, project_id: project?.id ?? null,
@@ -168,16 +188,12 @@ function capture(ctx: Ctx, input: NoteInput): NoteResult {
     ctx.db.prepare("UPDATE note SET work_id=?, project_id=?, status=?, label=? WHERE id=?")
       .run(note.work_id, note.project_id, note.status, note.label, note.id);
     if (note.work_id) ctx.db.prepare("UPDATE reminder SET work_id=? WHERE note_id=? AND work_id IS NULL").run(note.work_id, note.id);
-    if (reminder && note.work_id && !reminder.work_id) reminder = { ...reminder, work_id: note.work_id };
+    for (const r of reminders) r.work_id ??= note.work_id;
     indexText(ctx, "note", note.id, raw);
     logEvent(ctx, "note_capture", note.id, "bo_sung", { status: note.status, work_id: note.work_id, project_id: note.project_id });
   }
 
-  if (wantedReminder) {
-    reminder = {
-      id: newId("rem"), work_id: note.work_id, note_id: note.id, ...wantedReminder,
-      status: "da_nho", created_at: iso(ctx.now()),
-    };
+  for (const reminder of reminders.slice(existing)) {
     ctx.db.prepare("INSERT INTO reminder(id,work_id,note_id,text,remind_at,app,status,created_at) VALUES(?,?,?,?,?,?,?,?)")
       .run(reminder.id, reminder.work_id, reminder.note_id, reminder.text, reminder.remind_at, reminder.app, reminder.status, reminder.created_at);
     logEvent(ctx, "note_capture", reminder.id, "tao", { note_id: note.id, work_id: note.work_id });
@@ -186,16 +202,20 @@ function capture(ctx: Ctx, input: NoteInput): NoteResult {
   const said = [changed ? "Đã ghi." : "Câu này vừa ghi rồi, không ghi thêm."];
   if (created && work) said.push(`${work.status === "mo" ? "Việc mới" : "Việc chờ anh xác nhận"}: “${bare(work.title)}”.`);
   if (note.status === "hop_thu") said.push("Để trong hộp thư.");
-  else if (!created && !reminder) said.push(work ? `Gắn vào việc “${bare(work.title)}”.` : `Gắn vào dự án ${project!.name}.`);
-  if (reminder)
-    said.push(`Nhắc ${sayWhen(reminder.remind_at, ctx.now())}: ${bare(reminder.text)}. Chuông do app trên điện thoại đặt.`);
+  else if (!created && !reminders.length) said.push(work ? `Gắn vào việc “${bare(work.title)}”.` : `Gắn vào dự án ${project!.name}.`);
+  for (const r of reminders) said.push(`Nhắc ${sayWhen(r.remind_at, ctx.now())}: ${bare(r.text)}.`);
+  if (reminders.length) said.push("AIO không tự đổ chuông.");
+  else if (!(created && (work?.due_at || work?.review_at)) && hasTimeHint(raw)) {
+    said.push("Chưa đặt lời nhắc nào.");
+    questions.push("Anh có muốn đặt lời nhắc không? Nếu có thì nhắc lúc mấy giờ, ngày nào?");
+  }
 
-  return { note, work, reminder, readback: said.join(" "), questions };
+  return { note, work, reminder: reminders[0] ?? null, reminders, readback: said.join(" "), questions };
 }
 
 /** Marks, never deletes. Takes back only what this note itself created. */
 function undo(ctx: Ctx, input: NoteInput): NoteResult {
-  if (input.project || input.work_id || input.new_work || input.reminder)
+  if (input.project || input.work_id || input.new_work || input.reminder || input.reminders)
     throw new AioError("INVALID", "Hoàn tác là lệnh riêng: chỉ gửi raw và undo_note_id, rồi ghi nội dung mới ở lần gọi sau.");
   const note = loadNote(ctx, input.undo_note_id!);
   if (!note) throw new AioError("NOT_FOUND", "Không thấy ghi chú cần hoàn tác. Dùng đúng mã note đã trả về khi ghi.");
@@ -209,7 +229,7 @@ function undo(ctx: Ctx, input: NoteInput): NoteResult {
 
   if (note.status === "hoan_tac") {
     return {
-      note, work, reminder: reminders[0] ?? null,
+      note, work, reminder: reminders[0] ?? null, reminders,
       readback: "Ghi chú này đã hoàn tác trước đó, không đổi gì thêm.", questions: [],
     };
   }
@@ -221,6 +241,7 @@ function undo(ctx: Ctx, input: NoteInput): NoteResult {
 
   const live = reminders.filter((r) => r.status !== "huy");
   for (const r of live) {
+    r.status = "huy";
     ctx.db.prepare("UPDATE reminder SET status='huy' WHERE id=?").run(r.id);
     logEvent(ctx, "note_capture", r.id, "huy", { note_id: note.id });
   }
@@ -247,7 +268,7 @@ function undo(ctx: Ctx, input: NoteInput): NoteResult {
 
   return {
     note: { ...note, status: "hoan_tac" }, work,
-    reminder: reminders[0] ? { ...reminders[0], status: "huy" } : null,
+    reminder: reminders[0] ?? null, reminders,
     readback: said.join(" "), questions: [],
   };
 }

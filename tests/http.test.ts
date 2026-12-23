@@ -12,7 +12,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { exportJWK, generateKeyPair, SignJWT, UnsecuredJWT, type JWK } from "jose";
 import { projectSave } from "../src/core/project.ts";
 import { workOpen } from "../src/core/work.ts";
-import { makeCtx, TOOLS } from "./helpers.ts";
+import { makeCtx, removeTestDir, testHomeEnv, TOOLS } from "./helpers.ts";
 
 const data = (r: CallToolResult) => JSON.parse(r.content[0]?.type === "text" ? r.content[0].text : "{}") as Record<string, unknown>;
 const token = "local-test-token-".repeat(3);
@@ -25,7 +25,7 @@ const openai = { "User-Agent": "openai-mcp/1.0.0 (ChatGPT)" };
 function setup(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "aio-http-"));
   const ctx = makeCtx({ path: join(home, "data", "aio.db") });
-  const env = { ...process.env, AIO_HOME: home, AIO_HTTP_PORT: "0", AIO_HTTP_TOKEN: "",
+  const env = { ...process.env, ...testHomeEnv(home), AIO_HTTP_PORT: "0", AIO_HTTP_TOKEN: "",
     AIO_ACCESS_TEAM: "", AIO_ACCESS_AUD: "", AIO_ACCESS_EMAIL: "" };
   const clients: Client[] = [];
   let stop = async () => {};
@@ -33,7 +33,7 @@ function setup(t: TestContext) {
     for (const client of clients) await client.close();
     await stop();
     ctx.db.close();
-    rmSync(home, { recursive: true, force: true, maxRetries: 10 });
+    await removeTestDir(home);
   });
   async function start(jwk?: JWK) {
     const args = jwk ? ["--input-type=module", "-e", `

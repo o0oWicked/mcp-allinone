@@ -15,6 +15,26 @@ const tmp = mkdtempSync(join(tmpdir(), "aio-agenda-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 const AT = "2026-12-20T03:00:00.000Z";
+test("recent visible inbox hints without live reminders appear with the writing date", () => {
+  const ctx = makeCtx();
+  ctx.clock.t -= 2 * 86400000 + 1;
+  noteCapture(ctx, { raw: "mai quá cũ" });
+  ctx.clock.t = T0 - 86400000;
+  noteCapture(ctx, { raw: "mai họp" });
+  const live = noteCapture(ctx, { raw: "mai đã hẹn", reminder: { text: "hẹn", remind_at: "2026-12-25T08:00" } });
+  const hidden = noteCapture(ctx, { raw: "mai bí mật" });
+  ctx.db.prepare("UPDATE note SET label='khach_hang' WHERE id=?").run(hidden.note.id);
+  ctx.clock.t = T0;
+  const brief = () => agendaGet(as(ctx, PHONE)).text;
+  assert.match(brief(), /Ghi chú có ngày giờ, chưa đặt nhắc:\n.*22\/12.*mai họp/);
+  assert.doesNotMatch(brief(), /quá cũ|đã hẹn|bí mật/);
+  ctx.db.prepare("UPDATE reminder SET status='huy' WHERE id=?").run(live.reminder!.id);
+  assert.match(brief(), /mai đã hẹn/);
+  for (let i = 0; i < 5; i++) noteCapture(ctx, { raw: "mai mục " + i + "x".repeat(300) });
+  assert.equal(brief().match(/mai mục/g)?.length, 3);
+  assert.ok(brief().length <= 1490);
+  assert.doesNotMatch(brief(), /x{100}/);
+});
 /** Direct insert, so these tests do not depend on the core's work functions. */
 function work(ctx: Ctx, id: string, o: Record<string, string | null> = {}): void {
   const row: Record<string, string | null> = {

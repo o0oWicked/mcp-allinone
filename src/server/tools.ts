@@ -44,13 +44,18 @@ const decision = { body, reason: body.optional(), quote: str(16000).optional(), 
 const search = { query: str(500).optional(), project_id: id.optional(), limit: z.int().min(1).max(100).default(20) };
 const workspace = str(128);
 const line = z.int().positive().optional();
+const reminder = z.strictObject({
+  text: str(2000), app: str(100).optional(),
+  // An empty time needs a follow-up, without rejecting the rest of the batch.
+  remind_at: z.string().max(40).describe("YYYY-MM-DDTHH:mm giờ Việt Nam. Chỉ nói buổi thì lấy sáng 08:00, trưa 11:30, chiều 14:00, tối 20:00 và nói rõ giờ đã chọn cho người dùng."),
+});
 const note = {
   ...op, raw: str(16000), project, work_id: id.optional(), undo_note_id: id.describe("Mã ghi chú cần hoàn tác, kèm raw. Ghi lại ở lần sau.").optional(),
   new_work: z.strictObject({
     title, goal: body.optional(), next_step: body.optional(), due_at: when.optional(), review_at: when.optional(),
     said_clearly: z.boolean(),
   }).optional(),
-  reminder: z.strictObject({ text: str(2000), remind_at: str(40).describe("YYYY-MM-DDTHH:mm giờ Việt Nam. Chỉ nói buổi thì lấy sáng 08:00, trưa 11:30, chiều 14:00, tối 20:00 và nói rõ giờ đã chọn cho người dùng."), app: str(100).optional() }).optional(),
+  reminders: z.array(reminder).max(10).optional(),
 };
 
 function mask(value: unknown): unknown {
@@ -247,8 +252,11 @@ export function createServer(base: Ctx, reload?: () => Setup, via: Via = "stdio"
     z.strictObject({ work_id: id, section, offset: z.int().nonnegative().optional(), include_inactive: z.boolean().optional(), budget: z.int().min(1).max(12000).optional() }), contextGet);
   add("agenda_get", "read", "Xem việc cần chú ý theo kỳ và dự án. Đọc text cùng các nhóm việc, nêu phần chưa kiểm và hỏi muốn xử lý mục nào.",
     z.strictObject({ range: z.enum(["hom_nay", "tuan_nay", "tat_ca"]).optional(), project }), agendaGet, true);
-  add("note_capture", "change", "Ghi chú, việc hoặc hẹn từ raw nguyên văn. Nếu tự suy ra việc, đặt said_clearly=false. Điền hạn, ngày xem lại và reminder theo lời nhắc. Đọc readback và questions. AIO không đổ chuông, hãy đặt qua lịch hoặc tác vụ ứng dụng và báo kết quả thật.",
-    z.strictObject({ ...note, ...session }), capture);
+  const noteSchema = z.strictObject({ ...note, ...session });
+  add("note_capture", "change", "Ghi chú, việc hoặc hẹn từ raw nguyên văn. Nếu tự suy ra việc, đặt said_clearly=false. Điền hạn, ngày xem lại. Có nhiều mốc thì gửi mỗi mốc một mục trong reminders. Đọc readback và questions. AIO không đổ chuông, hãy đặt qua lịch hoặc tác vụ ứng dụng và báo kết quả thật.",
+    noteSchema, capture);
+  const compatibleNote = noteSchema.extend({ reminder: reminder.extend({ remind_at: str(40) }).optional() });
+  handlers.set("note_capture", (ctx, args, notes) => invoke(ctx, "note_capture", compatibleNote, args, notes, capture));
   add("quick_change", "change", "Theo raw nguyên văn, đóng, hủy, mở lại, dời ngày việc hay hẹn hoặc xếp ghi chú. Lấy mã từ agenda_get. Đọc readback, hỏi theo questions. Khi đồng ý gửi confirm=true và op_id mới.",
     z.strictObject({ ...write, raw: str(16000),
       target_id: id.describe("Mã việc, lời nhắc hoặc ghi chú. Với hoan_tac là change_id."),
@@ -292,10 +300,20 @@ export function createServer(base: Ctx, reload?: () => Setup, via: Via = "stdio"
       wait_seconds: z.int().min(0).max(40).optional() }), commandRun, true);
   add("worker_start", "change", "Giao phần mã lớn cho Codex hoặc Claude chạy nền. Nêu mục tiêu, phạm vi và cách kiểm trong task. Theo dõi bằng job_get, đọc thay đổi thật trước khi báo xong.",
     z.strictObject({ ...run, worker: z.enum(["codex", "claude"]).optional(), task: str(20_000) }), workerStart, true);
+  const jobQuery = z.strictObject({ job_id: id.optional(), from_line: line, limit: z.int().min(1).max(200).optional() });
   add("job_get", "read", "Gọi trống để liệt kê tác vụ. Gửi job_id để xem kết quả, from_line để đọc tiếp. Muốn dừng dùng job_cancel.",
-    z.strictObject({ job_id: id.optional(), from_line: line, limit: z.int().min(1).max(200).optional() }), jobGet);
+    jobQuery, jobGet);
   add("job_cancel", "change", "Yêu cầu dừng tác vụ đang chạy. Kiểm tra state để biết đã dừng chưa.",
     z.strictObject({ job_id: id }), jobCancel);
+  const legacyJob = jobQuery.extend({ cancel: z.boolean().optional() });
+  handlers.set("job_manage", (ctx, args, notes) => {
+    notes.push("Lần sau hãy dùng job_get để xem hoặc job_cancel để dừng tác vụ.");
+    return invoke(ctx, "job_manage", legacyJob, args, notes, (ctx, { cancel, ...query }) => {
+      if (!cancel) return jobGet(ctx, query);
+      if (!query.job_id) throw new AioError("INVALID", "Cần job_id để dừng tác vụ.");
+      return jobCancel(ctx, { job_id: query.job_id });
+    });
+  });
 
   add("skill_get", "read", "Xem cách soạn văn bản, sửa mã, làm truyện, mô tả thay đổi. Gọi trống để chọn name rồi đọc body. Không có cách phù hợp thì làm bình thường.",
     z.strictObject({ name: str(80).optional(), pack: z.enum(PACKS).optional(), workspace: workspace.describe("Thư mục sẽ làm, để kèm đường đi.").optional() }),
@@ -315,7 +333,7 @@ export function createServer(base: Ctx, reload?: () => Setup, via: Via = "stdio"
     try {
       if (!handler) {
         code = "INVALID";
-        const error = new McpError(ErrorCode.InvalidParams, "Không có công cụ này. Hãy xem danh sách công cụ.");
+        const error = new McpError(ErrorCode.InvalidParams, "Không có công cụ này. Danh sách có thể đã đổi. Hãy tải lại công cụ hoặc mở đoạn chat mới.");
         bytes_out = Buffer.byteLength(JSON.stringify({ code: error.code, message: error.message }));
         throw error;
       }
