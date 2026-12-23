@@ -1,0 +1,29 @@
+{
+  "name": "mcp-allinone",
+  "version": "0.1.0",
+  "description": "Máy chủ MCP cho Windows để quản lý công việc, tra cứu tài liệu và chạy tác vụ trong các thư mục được cấp quyền.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:main && npm run test:files",
+    "test:main": "node --disable-warning=ExperimentalWarning --test \"tests/!(files).test.ts\"",
+    "test:files": "node --disable-warning=ExperimentalWarning --test tests/files.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@napi-rs/canvas": "1.2.1",
+    "jose": "6.3.1",
+    "pdfjs-dist": "6.5.438",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}

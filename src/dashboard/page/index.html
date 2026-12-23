@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AIO · Trang điều khiển</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<button type="button" id="skip" class="skip">Tới nội dung chính</button>
+<header class="side">
+  <p class="brand">AIO <span>Trang điều khiển</span></p>
+  <nav aria-label="Các trang">
+    <h2>Hằng ngày</h2>
+    <ul aria-label="Hằng ngày">
+      <li><a href="#/hom-nay">Hôm nay</a></li>
+      <li><a href="#/thu-muc">Thư mục</a></li>
+      <li><a href="#/viec-nen">Việc nền</a></li>
+      <li><a href="#/du-an">Dự án</a></li>
+    </ul>
+    <h2>Sổ ghi</h2>
+    <ul aria-label="Sổ ghi">
+      <li><a href="#/tri-nho">Trí nhớ</a></li>
+      <li><a href="#/quyet-dinh">Quyết định</a></li>
+      <li><a href="#/nhat-ky">Nhật ký</a></li>
+    </ul>
+    <h2>Cài đặt</h2>
+    <ul aria-label="Cài đặt">
+      <li><a href="#/gan-aio">Kết nối ứng dụng</a></li>
+      <li><a href="#/sao-luu">Sao lưu</a></li>
+    </ul>
+  </nav>
+</header>
+<main id="main" tabindex="-1">
+  <noscript><p class="alert">Trang này cần bật JavaScript.</p></noscript>
+</main>
+<div id="status" class="toast" role="status" aria-live="polite"></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

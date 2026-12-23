@@ -1,0 +1,9 @@
+ma: soan_thao
+ten: Soạn thảo
+nhan_viec: [biên bản, nghiệm thu, công văn, soạn thảo, báo cáo tuần, tổng hợp Excel, mô tả thay đổi, hướng dẫn sử dụng]
+nguon: [Tài liệu gốc, Văn bản pháp quy, Lời anh]
+nho_rieng: [Giọng theo người nhận, Từ nên tránh, Mẫu văn bản]
+kiem:
+  - Mỗi con số đều có nguồn.
+  - Rà từ cấm và thể thức trên bản cuối.
+giong: [Theo người nhận và loại văn bản]

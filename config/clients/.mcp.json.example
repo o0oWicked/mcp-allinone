@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "aio": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/duong-dan/toi/aio/src/main.ts", "stdio", "--client", "claude-code"]
+    }
+  }
+}

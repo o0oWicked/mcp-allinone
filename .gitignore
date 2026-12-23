@@ -1,0 +1,22 @@
+node_modules/
+data/
+runs/
+
+# Settings of this machine. Copy the .example files instead.
+config/*
+!config/*.example.yaml
+!config/*.example.json
+!config/clients/
+config/secrets*
+
+# Notes that stay on this machine
+/briefs/
+/design/
+/docs/
+/references/
+/parked/
+/tools/build-map-page.mjs
+/.claude/
+/.codex/
+.env*
+*.log

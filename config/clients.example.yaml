@@ -1,0 +1,5 @@
+# Mỗi ứng dụng được đọc tới mức nào. Chép file này thành config/clients.yaml, hoặc chọn trên trang điều khiển.
+#   noi_bo      không xem được tài liệu, việc và ghi chú mang nhãn khach_hang (mặc định khi thiếu file)
+#   khach_hang  xem được cả dữ liệu khách hàng; với ChatGPT nghĩa là nội dung đó được gửi tới OpenAI
+chatgpt: noi_bo
+gemini: noi_bo

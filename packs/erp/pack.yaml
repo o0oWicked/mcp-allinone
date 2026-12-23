@@ -1,0 +1,7 @@
+ma: erp
+ten: ERP
+nhan_viec: [ERP, đơn hàng, tồn kho, công nợ]
+nguon: [V2 và cơ sở dữ liệu chỉ đọc]
+nho_rieng: [Chỉ lưu con trỏ tới tính năng và thẻ tri thức của V2]
+kiem: [Theo quy trình V2 và đối chiếu dòng dữ liệu thật.]
+giong: [Dùng thuật ngữ nghiệp vụ và nêu rõ nguồn]

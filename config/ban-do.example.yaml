@@ -1,0 +1,14 @@
+# Tên ở đầu mỗi mục phải khớp với ten trong workspaces.yaml.
+tai-lieu-mau:
+  skill: [bien-ban, bao-cao-tuan, mo-ta-thay-doi, tong-hop-excel, van-ban]
+  ngan:
+    GhiChu: { vai_tro: nguon, sua: khong, chua: Ghi chú đã đối chiếu }
+    Mau: { vai_tro: mau, sua: khong, chua: Mẫu biên bản }
+    BienBan: { vai_tro: ket_qua, sua: khong, chua: Biên bản đã ký }
+    BanCu: { vai_tro: luu_tru, sua: khong, chua: Phiên bản cũ }
+
+du-an-thu:
+  skill: [sua-ma, doi-contract]
+  ngan:
+    src: { vai_tro: ma_nguon, sua: thang, chua: Mã của ứng dụng vẽ truyện }
+    Truyen: { vai_tro: dang_lam, sua: thang, chua: Bản nháp truyện, skill: [lam-trang] }

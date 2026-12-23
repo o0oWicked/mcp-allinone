@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/duong-dan/toi/aio/src/main.ts\" hook --client claude-code --event SessionStart",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/duong-dan/toi/aio/src/main.ts\" hook --client claude-code --event UserPromptSubmit",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/duong-dan/toi/aio/src/main.ts\" hook --client claude-code --event Stop",
+            "timeout": 4
+          }
+        ]
+      }
+    ]
+  }
+}

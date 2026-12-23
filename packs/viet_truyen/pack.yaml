@@ -1,0 +1,9 @@
+ma: viet_truyen
+ten: Viết truyện
+nhan_viec: [viết truyện, cốt truyện, chương truyện, nhân vật]
+nguon: [Bản thảo được chọn, Lời chốt của anh]
+nho_rieng: [Nhân vật, Dòng thời gian, Tuyến chưa khép, Giọng kể]
+kiem:
+  - Rà mâu thuẫn với canon và tuyến bị bỏ quên.
+  - Kiểm tra chỗ lệch giọng kể.
+giong: [Giữ giọng người kể và từng nhân vật]

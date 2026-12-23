@@ -1,0 +1,42 @@
+# Danh sách thư mục cho phép AIO truy cập. Chép file này thành config/workspaces.yaml rồi sửa.
+# Mỗi mục phải đủ bốn khoá:
+#   ten        tên ngắn, không trùng nhau (không phân biệt hoa thường và dấu)
+#   duong_dan  thư mục đã có trên máy, ghi đầy đủ từ ổ đĩa; để trần hoặc trong nháy đơn, không dùng nháy kép
+#              không nhận gốc ổ đĩa, thư mục người dùng, đường dẫn mạng
+#   quyen      doc (bắt buộc), sua (sửa file), chay (chạy lệnh), mang (cho lệnh dùng mạng, cần chay)
+#   nhan       cong_khai, ca_nhan, noi_bo hoặc khach_hang
+# Tránh thư mục OneDrive có file "chỉ trên mạng": tìm theo nội dung sẽ tải các file đó về máy.
+# Hai mục dưới đây là ví dụ bịa, thay bằng thư mục thật trên máy bạn.
+- ten: tai-lieu-mau
+  duong_dan: 'C:\ViDu\TaiLieuMau'
+  quyen: [doc]
+  nhan: ca_nhan
+  chi_doc: true  # Khóa chỉ đọc kể cả khi quyen có thêm quyền khác.
+  an: [Rieng, 'Khach/*/NoiBo']  # Ẩn đường dẫn tương đối khỏi công cụ duyệt và đọc file.
+  # Bốn khoá sau là tuỳ chọn. Mỗi dòng mô tả nêu rõ nội dung hoặc tình huống sử dụng.
+  chua: Ghi chú họp, biểu mẫu và biên bản đã hoàn thành
+  dung_khi: Khi soạn hoặc tra cứu biên bản
+  phan_hanh: [soan_thao]
+  # Đường dẫn tính từ thư mục trên, không dùng .. để đi lên.
+  ngan:
+    - duong_dan: GhiChu
+      chua: Ghi chú đã đối chiếu với người dự họp
+      dung_khi: Khi cần xác minh nội dung đã thống nhất
+      vai_tro: nguon
+    - duong_dan: Mau
+      chua: Mẫu biên bản đang dùng
+      vai_tro: mau
+    - duong_dan: BienBan
+      chua: Biên bản hoàn chỉnh để bàn giao
+      vai_tro: ket_qua
+    - duong_dan: BanCu
+      chua: Bản cũ chỉ để tra lịch sử, không dùng làm nguồn
+      vai_tro: luu_tru
+
+- ten: du-an-thu
+  duong_dan: 'C:\ViDu\DuAnThu'
+  quyen: [doc, sua]
+  nhan: noi_bo
+  chua: Mã nguồn và bộ kiểm thử của dự án thử
+  dung_khi: Khi sửa mã hoặc chạy kiểm thử của dự án thử
+  phan_hanh: [code]

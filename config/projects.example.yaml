@@ -1,0 +1,12 @@
+# Danh sách dự án. Chép thành config/projects.yaml, sửa, rồi chạy: node src/main.ts projects
+# Chạy lại bao nhiêu lần cũng được. Dự án không có trong file thì giữ nguyên.
+#   nhan   cong_khai, ca_nhan, noi_bo hoặc khach_hang. Ứng dụng ở mức noi_bo không thấy dự án khach_hang.
+#   nguon  loai repo hoặc worktree: AIO đọc trạng thái git (chỉ đọc). folder, doc: chỉ ghi đường dẫn.
+- ten: Dự án mẫu
+  biet_danh: [mau]
+  muc_tieu: Câu nói rõ xong thì được gì
+  xem_lai_moi_ngay: 7
+  nhan: noi_bo
+  nguon:
+    - loai: repo
+      duong_dan: 'C:\ViDu\DuAnThu'
