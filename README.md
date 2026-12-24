@@ -29,6 +29,8 @@ Copy-Item config/clients.example.yaml config/clients.yaml
 
 4. Mở `AIO.cmd` ở thư mục gốc để xem trang điều khiển cục bộ. Kiểm tra danh sách thư mục và quyền trước khi nối ứng dụng. Nếu không thấy thư mục nào, kiểm tra lại toàn bộ danh sách và các đường dẫn. AIO vẫn dùng được sổ việc khi chưa khai báo thư mục.
 
+   Mở `AIO-BatHet.cmd` để bật ngầm cả trang điều khiển và đường từ xa cùng lúc, riêng lần đầu sẽ có cửa sổ nhập email và khóa.
+   Khi AIO bị treo, mở `AIO-KhoiDongLai.cmd` để buộc dừng đường từ xa và trang điều khiển rồi bật lại cả hai.
 5. Nếu cần nhập dự án, chạy lệnh chép bên dưới, sửa tên, nhãn và đường dẫn nguồn trong `config/projects.yaml` rồi mới chạy lệnh nhập. Lần nhập sau cập nhật theo tên và giữ những dự án không có trong file.
 
 ```powershell
